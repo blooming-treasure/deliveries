@@ -25,6 +25,7 @@ const ICONS = {
   card: "M4 20l4-1L19 8l-3-3L5 16l-1 4zM14 7l3 3",
   ribbon: "M7 3h10v18l-5-4-5 4zM10 8h4M10 11.5h4",
   more: "M4 6h16M4 12h16M4 18h16",
+  neworder: "M12 5v14M5 12h14",
   chat: "M4 5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H10l-5 4v-4H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z",
   orders: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
   deliveries: "M3 7h11v9H3zM14 10h4l3 3v3h-7zM7 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z",
@@ -75,9 +76,36 @@ function readLink(keepInAddress) {
   else if (linkKey) history.replaceState(null, "", location.pathname + "#/");
   return true;
 }
-function signOut() { store.set("loop_key", ""); store.set("loop_staff_key", ""); store.set("loop_driver_key", ""); auth.key = ""; location.hash = ""; location.reload(); }
+// Sign in with an ACCESS CODE (the owner makes one under Team: 8 signs, 15 minutes, works once). This device makes its
+// own key; only the key's SHA-256 is sent. After that the key is kept here like a personal link's key.
+async function redeemCode(code) {
+  if (!auth.device) { auth.device = store.get("loop_device") || randomSecret(32); store.set("loop_device", auth.device); }
+  const key = randomSecret(32);
+  const r = await rpc("loop_redeem", { p_code: code, p_key_hash: await sha256hex(key), p_device: auth.device, p_label: deviceLabel() }, false);
+  if (!r.ok) throw new Error(r.why || "That code did not work.");
+  auth.key = key; store.set("loop_key", key);
+  try { window.webkit.messageHandlers.btAuth.postMessage({ k: key, d: auth.device }); } catch (e) { /* not inside the iPhone app */ }
+  return r;
+}
+function codeBox(done) {
+  const msg = el("small", { class: "codemsg", role: "alert" });
+  const inp = el("input", { class: "codein", placeholder: "ABCD-EFGH", "aria-label": "Access code", maxlength: 9, autocapitalize: "characters", autocomplete: "off", autocorrect: "off", spellcheck: "false",
+    oninput: e => { const v = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8); e.target.value = v.length > 4 ? v.slice(0, 4) + "-" + v.slice(4) : v; msg.textContent = ""; },
+    onkeydown: e => { if (e.key === "Enter") send(); } });
+  const btn = el("button", { class: "codego", type: "button", onclick: () => send() }, "Sign in");
+  async function send() {
+    const v = inp.value.replace(/[^A-Z0-9]/gi, "");
+    if (v.length !== 8) { msg.textContent = "The code has 8 letters and numbers."; return inp.focus(); }
+    btn.disabled = true; btn.textContent = "Checking…";
+    try { done(await redeemCode(v)); } catch (e) { msg.textContent = e.code === "offline" ? "No connection. Try again." : e.message; btn.disabled = false; btn.textContent = "Sign in"; }
+  }
+  return el("div", { class: "codebox" }, inp, btn, msg);
+}
+function signOut() { try { window.webkit.messageHandlers.btAuth.postMessage({ k: "", d: "" }); } catch (e) { /* not inside the iPhone app */ }
+  store.set("loop_key", ""); store.set("loop_staff_key", ""); store.set("loop_driver_key", ""); auth.key = ""; location.hash = ""; location.reload(); }
 function deviceLabel() {
   const u = navigator.userAgent, os = /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) ? "iPad" : /Android/.test(u) ? "Android phone" : /Windows/.test(u) ? "Windows PC" : /Mac OS/.test(u) ? "Mac" : "device";
+  if (/BTOrdersApp/.test(u)) return `Orders app on ${os}`;
   const br = /Edg\//.test(u) ? "Edge" : /CriOS|Chrome\//.test(u) ? "Chrome" : /Firefox|FxiOS/.test(u) ? "Firefox" : /Safari/.test(u) ? "Safari" : "browser";
   return `${br} on ${os}`;
 }

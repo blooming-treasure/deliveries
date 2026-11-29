@@ -98,8 +98,8 @@ function open(o) {
     el("div", { class: "row" }, el("button", { class: "btn", type: "button", disabled: busy, onclick: () => act(o, "claim") }, "Take this delivery")));
 }
 
-function note(title, text, again) {
-  app.replaceChildren(el("div", { class: "center" }, el("h1", {}, title), el("p", {}, text)));
+function note(title, text, again, code) {
+  app.replaceChildren(el("div", { class: "center" }, el("h1", {}, title), el("p", {}, text), code && codeBox(() => start())));
   clearTimeout(note.t); if (again) note.t = setTimeout(start, 8000);
 }
 function render() {
@@ -123,11 +123,11 @@ async function load() {
 const refresh = async () => { if (data && !busy && askProblem == null) { const before = JSON.stringify(data); await load(); if (JSON.stringify(data) !== before) render(); } };
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); else syncGeo(); });   // back from the maps app
 async function start() {
-  if (!readLink(true)) return note("Deliveries", "Open this page from your personal driver link.");
+  if (!readLink(true)) return note("Deliveries", "Type the access code the shop gave you. It works once; after that this phone stays signed in.", false, true);
   const s = await hello();
   if (s === "pending") return note("Waiting for the shop", `This phone (“${deviceLabel()}”) needs the owner's OK once. Ask the shop to approve it; this page opens by itself after that.`, true);
   if (s === "blocked") return note("This phone has been blocked", "Ask the shop if you think this is a mistake.");
-  if (s === "gone") return note("This link is no longer active", "Ask the shop for a new one.");
+  if (s === "gone") return note("This sign-in is no longer active", "Ask the shop for a new access code and type it here.", false, true);
   if (s === "offline") return note("No connection", "Trying again in a few seconds…", true);
   await load(); render();
 }
