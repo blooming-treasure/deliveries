@@ -107,6 +107,7 @@ function signOut() { try { window.webkit.messageHandlers.btAuth.postMessage({ k:
 function deviceLabel() {
   const u = navigator.userAgent, os = /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) ? "iPad" : /Android/.test(u) ? "Android phone" : /Windows/.test(u) ? "Windows PC" : /Mac OS/.test(u) ? "Mac" : "device";
   if (/BTOrdersApp/.test(u)) return `Orders app on ${os}`;
+  if (/BTDriverApp/.test(u)) return `Driver app on ${os}`;
   const br = /Edg\//.test(u) ? "Edge" : /CriOS|Chrome\//.test(u) ? "Chrome" : /Firefox|FxiOS/.test(u) ? "Firefox" : /Safari/.test(u) ? "Safari" : "browser";
   return `${br} on ${os}`;
 }

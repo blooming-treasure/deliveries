@@ -47,7 +47,18 @@ function onPos(p) {
   for (const o of outNow()) rpc("driver_action", { p_order: o.id, p_action: "position", p_arg: { lat: p.coords.latitude, lng: p.coords.longitude } }).catch(() => {});
 }
 function onPosErr(e) { geo = e.code === 1 ? "denied" : "weak"; render(); }
+// Inside the BT Driver iPhone app (ios/BTDriver) the APP follows the phone, so the position keeps coming while the
+// maps app is on screen: the page only tells it which deliveries are on their way, and the app tells the page what
+// the location is doing (window.btDriverState). In a browser the page does it itself, only while it is on screen.
+const driverApp = () => { try { return window.webkit.messageHandlers.btDriver || null; } catch (e) { return null; } };
+window.btDriverState = s => { if (["asking", "on", "weak", "denied", "idle"].includes(s) && s !== geo) { geo = s; render(); } };
 async function syncGeo() {
+  const app = driverApp();
+  if (app) {
+    const ids = shareOff ? [] : outNow().map(o => o.id), sig = ids.join(",") + "|" + auth.key;
+    if (sig !== syncGeo.sent) { syncGeo.sent = sig; if (ids.length && geo === "idle") geo = "asking"; app.postMessage({ out: ids, k: auth.key, d: auth.device }); }
+    return;
+  }
   const want = outNow().length > 0 && !shareOff && "geolocation" in navigator && document.visibilityState === "visible";
   if (want && geoWatch == null) {
     geo = "asking";
@@ -60,12 +71,15 @@ async function syncGeo() {
 }
 function setShare(on) { shareOff = !on; store.set("loop_driver_share", on ? "on" : "off"); syncGeo(); render(); }
 function shareLine() {
-  if (!("geolocation" in navigator)) return null;
+  const app = !!driverApp();
+  if (!app && !("geolocation" in navigator)) return null;
   const link = (label, fn) => el("button", { type: "button", onclick: fn }, label);
   if (shareOff) return el("div", { class: "share off" }, el("span", {}, "Location sharing is off. The customer sees \"on its way\" with no map."), link("Turn on", () => setShare(true)));
-  if (geo === "denied") return el("div", { class: "share off" }, el("span", {}, "This phone is blocking location for this page. Allow it in the browser's site settings to show the customer a map."));
+  if (geo === "denied") return el("div", { class: "share off" }, el("span", {}, app ? "Location is switched off for BT Driver. Turn it on in the phone's Settings > BT Driver > Location to show the customer a map."
+    : "This phone is blocking location for this page. Allow it in the browser's site settings to show the customer a map."));
   if (geo === "weak") return el("div", { class: "share off" }, el("span", {}, "Can't get a location fix right now. Still trying."), link("Stop", () => setShare(false)));
-  return el("div", { class: "share" }, el("span", {}, geo === "on" ? "The customer and the shop can see where you are while this page is open." : "Getting your location…"), link("Stop sharing", () => setShare(false)));
+  return el("div", { class: "share" }, el("span", {}, geo !== "on" ? "Getting your location…" : app ? "The customer and the shop can see where you are, also while your maps app is open."
+    : "The customer and the shop can see where you are while this page is open."), link("Stop sharing", () => setShare(false)));
 }
 
 const stage = o => o.status === "ready" ? "Ready to load" : o.status === "preparing" ? "Being made" : "Not started yet";
