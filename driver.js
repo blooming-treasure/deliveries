@@ -90,6 +90,48 @@ function startStop(o, anyway) {
   if (!anyway && todo().length > 1 && notLoaded().length) { askLoad = o.id; render(); return; }
   act(o, "start");
 }
+// ---- Two small chats per stop (2026-11-30), both through the shop, never from the driver's own number:
+//   "rcpt" = texts with the RECIPIENT of this delivery, sent from the shop's text number (443-594-6464);
+//   "shop" = a chat with the shop that is filed inside this order, so the shop knows which delivery it is about.
+const chat = { id: null, kind: "", data: null, busy: false, inp: null };
+const QUICK = ["I'm outside with your flowers.", "I'm about 5 minutes away with a flower delivery for you.", "Where would you like me to leave the flowers?"];
+async function loadChat(body) {
+  const id = chat.id, kind = chat.kind;
+  if (!id) return;
+  try { const r = await rpc(kind === "rcpt" ? "driver_texts" : "driver_msg", body ? { p_order: id, p_body: body } : { p_order: id }); if (chat.id === id && chat.kind === kind) { const same = JSON.stringify(chat.data) === JSON.stringify(r); chat.data = r; if (!same || body) render(); } return r; }
+  catch (e) { if (body) throw e; if (chat.id === id && !chat.data) { chat.data = { msgs: [], can: false, why: noSignal(e) ? "No signal right now. Texts and messages need signal." : e.message }; render(); } }
+}
+function openChat(o, kind) {
+  chat.id = o.id; chat.kind = kind; chat.data = null;
+  chat.inp = el("input", { class: "in", type: "text", maxlength: kind === "rcpt" ? 400 : 600, placeholder: kind === "rcpt" ? "Text to " + ((o.recipient && o.recipient.name) || "the recipient").split(" ")[0] + "…" : "Message to the shop…",
+    "aria-label": kind === "rcpt" ? "Text to the recipient" : "Message to the shop", onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); sendChat(); } } });
+  render(); loadChat();
+}
+async function sendChat() {
+  const v = chat.inp ? chat.inp.value.trim() : "";
+  if (!v || chat.busy) return;
+  chat.busy = true; render();
+  try { await loadChat(v); chat.inp.value = ""; toast(chat.kind === "rcpt" ? "Text sent from the shop's number" : "Sent to the shop"); }
+  catch (e) { toast(noSignal(e) ? "No signal: not sent. Try again in a moment." : "Not sent: " + e.message, true); }
+  finally { chat.busy = false; render(); }
+}
+setInterval(() => { if (chat.id && !chat.busy && document.visibilityState === "visible") loadChat(); }, 8000);      // answers show up by themselves
+function chatPanel(o) {
+  const d = chat.data, rc = chat.kind === "rcpt", B = (label, fn, cls) => el("button", { class: "btn " + (cls || ""), type: "button", disabled: chat.busy, onclick: fn }, label);
+  const bubble = (mine_, head, body, foot) => el("div", { class: "bub" + (mine_ ? " me" : "") }, head && el("b", {}, head), el("span", {}, body), foot && el("small", {}, foot));
+  return el("div", { class: "ask" },
+    el("b", {}, rc ? "Texts with " + ((o.recipient && o.recipient.name) || "the recipient") : "Chat with the shop about this delivery"),
+    el("span", { class: "sub" }, rc ? "They see the shop's number (443-594-6464), not yours. The shop sees these texts too." : "The shop sees this inside this order and is alerted. Their answer shows here."),
+    !d ? el("span", { class: "sub" }, "Reading…")
+      : el("div", { class: "thread" }, d.msgs.length ? d.msgs.map(m => rc
+          ? bubble(m.dir === "out", m.dir === "out" ? (m.by || "Shop") : "Them", m.body || (m.pics ? "[picture: ask the shop to look at it]" : ""), fmtTime(m.at) + (m.dir === "out" && m.state === "failed" ? " · NOT delivered" : m.dir === "out" && m.state === "queued" ? " · sending…" : ""))
+          : bubble(m.from === "driver", m.from === "driver" ? "" : m.name + " (shop)", m.body, fmtTime(m.at)))
+        : el("span", { class: "sub" }, rc ? "No texts yet." : "Nothing yet.")),
+    d && rc && d.can === false ? el("span", { class: "say" }, d.why) : null,
+    d && (!rc || d.can) ? [rc && el("div", { class: "row" }, QUICK.map(q => el("button", { class: "lnk", type: "button", onclick: () => { chat.inp.value = q; chat.inp.focus(); } }, q))),
+      el("div", { class: "row" }, chat.inp, B("Send", sendChat, "p"))] : null,
+    el("div", { class: "row" }, B("Close", () => { chat.id = null; chat.data = null; render(); })));
+}
 async function saveAddrNote(o, text) {
   if (busy) return; busy = true; render();
   try { await rpc("addr_note_set", { p_order: o.id, p_text: text }); noteFor = null; await load(); toast(text.trim() ? "Note saved for this address" : "Note removed"); }
@@ -210,7 +252,10 @@ function mine(o) {
     !done && o.instructions && el("p", { class: "say" }, o.instructions),
     !done && r && el("div", { class: "row" },
       el("a", { class: "btn", href: "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(full), target: "_blank", rel: "noopener noreferrer" }, icon("pin"), " Navigate"),
-      r.phone && el("a", { class: "btn", href: "tel:" + r.phone }, icon("phone"), " Call")),
+      r.phone && el("a", { class: "btn", href: "tel:" + r.phone }, icon("phone"), " Call"),
+      r.phone && B("Text them", () => openChat(o, "rcpt"))),
+    !done && el("div", { class: "row" }, B(o.chat && o.chat.shop > 0 ? `Message the shop (${o.chat.shop} new from the shop)` : "Message the shop about this delivery", () => openChat(o, "shop"), o.chat && o.chat.shop > 0 ? "p" : "")),
+    chat.id === o.id && chatPanel(o),
     // the customer is told "on its way" at this tap, so on a route only the next stop offers it as the main button
     !done && !out && askLoad !== o.id && el("div", { class: "row" }, B(many && !next && !failed ? "Start this one now instead" : "Start delivery", () => startStop(o), many && !next ? "" : "p")),
     !done && !out && askLoad === o.id && el("div", { class: "ask" }, el("b", {}, `${notLoaded().length} stop${notLoaded().length === 1 ? " is" : "s are"} not ticked as loaded:`),
@@ -253,6 +298,8 @@ function note(title, text, again, code) {
 }
 function render() {
   if (!data) return;
+  const typing = chat.inp && document.activeElement === chat.inp;      // a redraw must not take the keyboard away
+  setTimeout(() => { if (typing && chat.id && chat.inp.isConnected) chat.inp.focus(); }, 0);
   app.replaceChildren(
     el("h1", {}, "Hi " + data.me.name.split(" ")[0]),
     offline || queue().length || Object.keys(kept).length ? el("div", { class: "share off" }, el("span", {}, (offline ? "No signal. Keep working: taps and photos are saved on this phone and sent when the signal is back."
