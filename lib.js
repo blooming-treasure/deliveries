@@ -202,26 +202,31 @@ async function mediaUrl(path) {                           // a file -> a private
 }
 // A thumbnail tile for one file. Click opens it full size (photo) or plays it (video).
 // `del` (optional): a function that deletes the file after asking; the dashboard passes it, so its tiles can delete.
-function mediaTile(m, del) {
+function mediaTile(m, del, show) {
   if (typeof del !== "function") del = null;
-  const video = m.type === "video", hidden = !video && m.state === "failed", ready = m.state === "ready" || hidden;   // "failed" photo = held back from the customer
+  if (typeof show !== "function") show = null;
+  // a photo "failed" = held back from the customer; "checking" = a delivery photo waiting for the automatic look
+  const video = m.type === "video", checking = !video && m.state === "checking", hidden = !video && m.state === "failed", ready = m.state === "ready" || hidden || checking;
   const t = el("button", { class: "tile" + (video ? " vid" : ""), type: "button", title: [m.kind === "bloom" ? "Arrangement" : m.kind === "proof" ? "Delivery proof" : "Other", m.by, fmtStamp(m.at), m.note].filter(Boolean).join(" · "),
-    onclick: () => ready ? viewMedia(m, del) : del ? del(m, m.state === "archived" ? "This video is over 60 days old: it is kept on the shop PC." : "The shop PC is still compressing this video.")
+    onclick: () => ready ? viewMedia(m, del, show) : del ? del(m, m.state === "archived" ? "This video is over 60 days old: it is kept on the shop PC." : "The shop PC is still compressing this video.")
       : toast(m.state === "archived" ? "This video is over 60 days old: it is kept on the shop PC, in OneDrive > Blooming Treasure Orders." : "The shop PC is still compressing this video. It needs to be switched on.") });
   if (ready || (video && m.state !== "uploaded")) mediaUrl(video ? m.path + ".jpg" : m.path).then(u => t.prepend(el("img", { src: u, alt: "" }))).catch(() => {});
   t.append(el("span", { class: "tag " + m.kind }, m.kind === "bloom" ? "Arrangement" : m.kind === "proof" ? "Proof" : "Other"));
   if (video) t.append(el("span", { class: "badge" }, m.state === "uploaded" ? "Processing…" : m.state === "archived" ? "On shop PC" : icon("play", 16)));
   if (hidden) t.append(el("span", { class: "badge" }, "Hidden from customer"));
+  if (checking) t.append(el("span", { class: "badge" }, "Being checked"));
   return t;
 }
-async function viewMedia(m, del) {
+async function viewMedia(m, del, show) {
   const box = el("div", { class: "lightbox", role: "dialog", "aria-modal": "true", "aria-label": "Photo or video", onclick: e => e.target === box && box.remove() }, el("div", { class: "center" }, "Loading…"));
   document.body.append(box);
   try {
     const url = await mediaUrl(m.path), name = `${m.kind}-${String(m.at).slice(0, 10)}.${m.type === "video" ? "mp4" : "jpg"}`;
     box.replaceChildren(
       m.type === "video" ? el("video", { src: url, controls: true, autoplay: true, playsinline: true }) : el("img", { src: url, alt: "" }),
-      el("div", { class: "bar" }, el("span", {}, [m.by, fmtStamp(m.at), m.note].filter(Boolean).join(" · ")),
+      el("div", { class: "bar" }, el("span", {}, [m.by, fmtStamp(m.at), m.note, m.type === "photo" && m.state === "checking" && "Waiting for the photo check: the customer cannot see it yet",
+          m.type === "photo" && m.state === "failed" && "Hidden from the customer" + (m.check ? ": " + m.check : "")].filter(Boolean).join(" · ")),
+        typeof show === "function" && m.type === "photo" && el("button", { class: "btn", type: "button", onclick: async () => { if (await show(m, m.state !== "ready")) box.remove(); } }, m.state === "ready" ? "Hide from customer" : "Show to customer"),
         typeof del === "function" && el("button", { class: "btn del", type: "button", onclick: async () => { if (await del(m)) box.remove(); } }, "Delete"),
         el("a", { class: "btn", href: url, download: name }, icon("download", 16), " Save"), el("button", { class: "btn", type: "button", onclick: () => box.remove() }, "Close")));
   } catch (e) { box.remove(); toast(e.message, true); }

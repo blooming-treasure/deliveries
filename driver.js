@@ -3,18 +3,81 @@
 const app = document.getElementById("app");
 let data = null, busy = false, askProblem = null;
 let askDone = null, askLoad = null, noteFor = null;      // which stop has its "delivered" / "not loaded" / address-note box open
+let nobody = null;       // which stop has its "nobody home: what now?" box open
 const noPhoto = {};      // order id -> true: the driver said no photo is possible here
+const preLeft = {};      // order id -> where the driver said he is leaving it (from "nobody home")
 const ups = {};          // order id -> { done, total, pct, failed } for uploads still running
+
+// ---- No signal (2026-11-30): nothing is lost. A tap that cannot be sent (Start, Delivered, Problem) is kept on this
+// phone, the page shows it as done, and it is sent by itself when the signal is back. A photo taken meanwhile waits
+// on the phone too. Each tap carries its own one-time number, so sending it twice can never count twice.
+let offline = false, flushing = false, kept = {};      // kept: order id -> photos waiting on this phone
+const Q_KEY = "loop_driver_queue", C_KEY = "loop_driver_cache", QUEUED = ["start", "delivered", "problem"];
+const queue = () => { try { return JSON.parse(store.get(Q_KEY) || "[]"); } catch (e) { return []; } };
+const setQueue = q => store.set(Q_KEY, q.length ? JSON.stringify(q) : "");
+function applyLocal(j) {
+  const o = data && data.mine.find(x => x.id === j.o);
+  if (!o) return;
+  if (j.action === "start") o.status = "out"; else if (j.action === "delivered") o.status = "delivered"; else if (j.action === "problem") o.problem = "failed";
+  o.waiting = true;
+}
+// The stops as last seen, kept on this phone only while there are stops left, so the page still shows them if it is
+// opened with no signal. Tied to this sign-in; thrown away after 16 hours.
+function saveCache() { store.set(C_KEY, data && data.mine.some(o => o.status !== "delivered" && o.problem !== "failed") ? JSON.stringify({ at: Date.now(), who: auth.key.slice(0, 8), data }) : ""); }
+function readCache() { try { const c = JSON.parse(store.get(C_KEY) || "null"); return c && c.who === auth.key.slice(0, 8) && Date.now() - c.at < 16 * 3600e3 ? c.data : null; } catch (e) { return null; } }
+const filesDb = () => new Promise((ok, bad) => { const r = indexedDB.open("loop_driver", 1); r.onupgradeneeded = () => r.result.createObjectStore("files", { autoIncrement: true }); r.onsuccess = () => ok(r.result); r.onerror = () => bad(r.error); });
+async function keepFile(orderId, blob) {
+  const db = await filesDb(), buf = await blob.arrayBuffer();
+  await new Promise((ok, bad) => { const tx = db.transaction("files", "readwrite"); tx.objectStore("files").add({ o: orderId, buf, at: Date.now() }); tx.oncomplete = ok; tx.onerror = () => bad(tx.error); });
+  kept[orderId] = (kept[orderId] || 0) + 1;
+}
+async function keptFiles() {
+  const db = await filesDb();
+  return new Promise((ok, bad) => { const out = [], c = db.transaction("files").objectStore("files").openCursor();
+    c.onsuccess = () => { const cur = c.result; if (cur) { out.push({ key: cur.key, ...cur.value }); cur.continue(); } else ok(out); }; c.onerror = () => bad(c.error); });
+}
+async function dropFile(key) { const db = await filesDb(); await new Promise((ok, bad) => { const tx = db.transaction("files", "readwrite"); tx.objectStore("files").delete(key); tx.oncomplete = ok; tx.onerror = () => bad(tx.error); }); }
+async function countKept() { const k = {}; try { for (const f of await keptFiles()) k[f.o] = (k[f.o] || 0) + 1; } catch (e) { /* no storage on this phone: nothing is kept */ } kept = k; }
+const noSignal = e => e && (e.code === "offline" || /no connection/i.test(e.message || ""));
+async function flush() {      // send what was kept, oldest first; stop at the first one that still has no signal
+  if (flushing) return 0; flushing = true;
+  let sent = 0;
+  try {
+    while (queue().length) {
+      const j = queue()[0];
+      try { await rpc("driver_action", { p_order: j.o, p_action: j.action, p_arg: j.arg }); sent++; }
+      catch (e) { if (noSignal(e)) return sent; toast(`A tap saved earlier was not accepted (${e.message}). Tell the shop.`, true); }
+      setQueue(queue().slice(1));
+    }
+    let files = [];
+    try { files = await keptFiles(); } catch (e) { files = []; }
+    for (const f of files) {
+      try { await uploadMedia(f.o, new Blob([f.buf], { type: "image/jpeg" }), "proof", "", () => {}); sent++; }
+      catch (e) { if (noSignal(e)) break; }
+      await dropFile(f.key);
+    }
+    await countKept();
+  } finally { flushing = false; }
+  return sent;
+}
 
 async function act(o, action, arg = {}) {
   if (busy) return; busy = true; render();
+  const body = { nonce: nonce(), ...arg };
   try {
-    await rpc("driver_action", { p_order: o.id, p_action: action, p_arg: { nonce: nonce(), ...arg } }); askProblem = askDone = askLoad = null; await load();
+    await rpc("driver_action", { p_order: o.id, p_action: action, p_arg: body }); askProblem = askDone = askLoad = nobody = null; await load();
     const next = action === "delivered" ? todo()[0] : null;      // after a stop: straight on to the next one
     if (next && next.status !== "out") { toast(`Delivered. Next: ${(next.recipient && next.recipient.name) || next.for || next.order}`, false, ["Start it", () => startStop(next)]); window.scrollTo(0, 0); }
     else toast(action === "delivered" && !todo().length ? "Delivered. That was the last stop." : "Saved: " + o.order);
   }
-  catch (e) { toast("Not saved: " + e.message, true); }
+  catch (e) {
+    if (noSignal(e) && QUEUED.includes(action)) {
+      if (action !== "start") body.note = [body.note, `(tapped at ${fmtTime(new Date().toISOString())} with no signal, sent later)`].filter(Boolean).join(" ");
+      const j = { o: o.id, action, arg: body, at: Date.now() };
+      setQueue([...queue(), j]); offline = true; applyLocal(j); saveCache(); askProblem = askDone = askLoad = nobody = null;
+      toast("No signal. Saved on this phone: it sends by itself when the signal is back.");
+    } else toast("Not saved: " + e.message, true);
+  }
   finally { busy = false; render(); }
 }
 // ---- Load-up checklist: tick each stop as it goes in the car. Kept on this phone for today only. Starting a route
@@ -44,7 +107,13 @@ function addFiles(o, input) {
     u.total += files.length; render();
     for (const f of files) {
       try { await uploadMedia(o.id, f, "proof", "", p => { u.pct = p; paint(o.id); }); }
-      catch (e) { u.failed++; toast(e.message, true); }
+      catch (e) {
+        // no signal: a photo is shrunk and kept on this phone, and goes up by itself later (a video is too big to keep)
+        let saved = false;
+        if (noSignal(e) && !(f.type || "").startsWith("video/")) { try { await keepFile(o.id, await shrink(f)); saved = true; offline = true; } catch (e2) { saved = false; } }
+        if (saved) toast("No signal. The photo is kept on this phone and sent when the signal is back.");
+        else { u.failed++; toast(noSignal(e) && (f.type || "").startsWith("video/") ? "No signal: a video cannot be kept for later. Take a photo instead." : e.message, true); }
+      }
       u.done++; u.pct = 0; paint(o.id);
     }
     if (u.done >= u.total) { toast(u.failed ? `${u.total - u.failed} saved, ${u.failed} failed` : u.total > 1 ? `${u.total} files saved` : "Saved", !!u.failed); delete ups[o.id]; await load(); render(); }
@@ -54,7 +123,8 @@ function addFiles(o, input) {
 function paint(id) { const n = document.getElementById("up-" + id); if (n) n.replaceWith(upLine({ id })); }
 function upLine(o) {
   const u = ups[o.id];
-  if (!u) return el("div", { id: "up-" + o.id, class: "up" }, o.media ? `${o.media} photo${o.media > 1 ? "s / videos" : " or video"} saved for this delivery.` : null);
+  if (!u) return el("div", { id: "up-" + o.id, class: "up" }, [o.media ? `${o.media} photo${o.media > 1 ? "s / videos" : " or video"} saved for this delivery.` : "",
+    kept[o.id] ? `${kept[o.id]} photo${kept[o.id] > 1 ? "s" : ""} waiting on this phone for signal.` : ""].filter(Boolean).join(" ") || null);
   return el("div", { id: "up-" + o.id, class: "up" }, `Sending ${Math.min(u.done + 1, u.total)} of ${u.total}. Keep this page open.`, el("div", { class: "bar2" }, el("i", { style: `width:${Math.round(u.pct * 100)}%` })));
 }
 
@@ -127,7 +197,7 @@ function mine(o) {
   return el("div", { class: "tk" + (done ? " done" : "") },
     el("div", { class: "top" }, el("b", {}, o.arrangement || "Order"),
       el("span", { class: "pill" + (failed ? " w" : out ? " now" : "") }, done ? "Delivered" : failed ? "Not delivered" : out ? "On your way" : stage(o))),
-    el("p", { class: "sub" }, [many && at >= 0 && (next ? "Next stop" : `Stop ${at + 1} of ${left.length}`), o.order, o.due_window, o.tone === "quiet" && "Sympathy"].filter(Boolean).join(" · ")),
+    el("p", { class: "sub" }, [many && at >= 0 && (next ? "Next stop" : `Stop ${at + 1} of ${left.length}`), o.order, o.due_window, o.tone === "quiet" && "Sympathy", o.waiting && "saved on this phone, waiting for signal"].filter(Boolean).join(" · ")),
     !done && things.length > 1 && el("p", { class: "sub" }, "Take: " + things.join(", ")),
     !done && !out && many && el("label", { class: "tick" }, el("input", { type: "checkbox", checked: loadedSet().has(o.id), onchange: e => setLoaded(o.id, e.target.checked) }), " Loaded in the car"),
     !done && o.eta && left.some(x => x.status === "out") && el("p", { class: "sub" }, (out ? "Arriving about " : "You should reach it about ") + fmtTime(o.eta)),
@@ -151,15 +221,24 @@ function mine(o) {
     out && askProblem !== o.id && askDone !== o.id && el("div", { class: "row" }, B("Delivered", () => { askDone = o.id; render(); }, "p"), B("Problem", () => { askProblem = o.id; render(); }, "d")),
     // Delivered = the door photo first, then who has the flowers. Two taps at the door, and there is always proof.
     out && askDone === o.id && el("div", { class: "ask" },
-      (o.media > 0 || ups[o.id]) ? el("b", {}, ups[o.id] ? "Sending the photo…" : "Photo saved. Who has the flowers?")
-        : noPhoto[o.id] ? el("b", {}, "No photo. Who has the flowers?")
+      (o.media > 0 || ups[o.id] || kept[o.id]) ? el("b", {}, ups[o.id] ? "Sending the photo…" : (kept[o.id] && !(o.media > 0) ? "Photo kept on this phone (no signal). " : "Photo saved. ") + "Where did you leave the flowers?")
+        : noPhoto[o.id] ? el("b", {}, "No photo. Where did you leave the flowers?")
         : [el("b", {}, "First, the photo at the door"), el("div", { class: "row" }, B([icon("camera"), " Take the photo"], () => addFiles(o, document.getElementById("cam")), "p"), B("From my phone", () => addFiles(o, document.getElementById("lib"))),
             B("No photo possible", () => { noPhoto[o.id] = true; render(); }))],
-      (o.media > 0 || noPhoto[o.id]) && !ups[o.id] && el("div", { class: "row" },
-        ["Recipient", "Front desk", "Family / neighbor", "Left at the door"].map(x => B(x, () => act(o, "delivered", { note: "Left with: " + x + (noPhoto[o.id] && !(o.media > 0) ? " (no photo possible)" : "") }), "p"))),
-      el("div", { class: "row" }, B("Back", () => { askDone = null; render(); }))),
-    out && askProblem === o.id && el("div", { class: "row" },
-      ["Nobody home", "Wrong address", "Refused", "Other"].map(x => B(x, () => act(o, "problem", { reason: x }), "d")), B("Back", () => { askProblem = null; render(); })));
+      (o.media > 0 || kept[o.id] || noPhoto[o.id]) && !ups[o.id] && el("div", { class: "row" },
+        [["Handed to them", "Recipient"], ["At the door", "At the door"], ["Front desk", "Front desk"], ["Flower room", "Flower room"], ["Neighbor", "Neighbor"], ["Lobby / office", "Lobby"]]
+          .map(([label_, x]) => B(label_, () => act(o, "delivered", { note: "Left with: " + x + ([preLeft[o.id] && "nobody home", noPhoto[o.id] && !(o.media > 0) && !kept[o.id] && "no photo possible"].filter(Boolean).length
+            ? " (" + [preLeft[o.id] && "nobody home", noPhoto[o.id] && !(o.media > 0) && !kept[o.id] && "no photo possible"].filter(Boolean).join(", ") + ")" : "") }), !preLeft[o.id] || preLeft[o.id] === x ? "p" : ""))),
+      el("div", { class: "row" }, B("Back", () => { askDone = null; delete preLeft[o.id]; render(); }))),
+    out && askProblem === o.id && nobody !== o.id && el("div", { class: "row" },
+      B("Nobody home", () => { nobody = o.id; render(); }, "d"), ["Wrong address", "Refused", "Other"].map(x => B(x, () => act(o, "problem", { reason: x }), "d")), B("Back", () => { askProblem = null; render(); })),
+    // Nobody home: try the phone first; if it can be left safely it is still a delivery (photo first, as always);
+    // only "bringing it back" tells the customer and the shop that it could not be delivered.
+    out && askProblem === o.id && nobody === o.id && el("div", { class: "ask" }, el("b", {}, "Nobody home. What now?"),
+      el("div", { class: "row" }, r && r.phone && el("a", { class: "btn p", href: "tel:" + r.phone }, icon("phone"), " Call them first"), el("a", { class: "btn", href: "tel:+14439305040" }, icon("phone"), " Call the shop")),
+      el("div", { class: "row" }, [["Leave with a neighbor", "Neighbor"], ["Leave at the door, out of sight", "At the door"], ["Leave at the front desk / office", "Front desk"]]
+        .map(([label_, x]) => B(label_, () => { preLeft[o.id] = x; nobody = askProblem = null; askDone = o.id; render(); }))),
+      el("div", { class: "row" }, B("Bringing it back to the shop", () => act(o, "problem", { reason: "Nobody home", note: "Bringing it back to the shop" }), "d"), B("Back", () => { nobody = null; render(); }))));
 }
 function open(o) {
   return el("div", { class: "tk" },
@@ -176,6 +255,8 @@ function render() {
   if (!data) return;
   app.replaceChildren(
     el("h1", {}, "Hi " + data.me.name.split(" ")[0]),
+    offline || queue().length || Object.keys(kept).length ? el("div", { class: "share off" }, el("span", {}, (offline ? "No signal. Keep working: taps and photos are saved on this phone and sent when the signal is back."
+      : "Sending what was saved on this phone…") + ((queue().length || Object.keys(kept).length) ? ` Waiting: ${queue().length + Object.values(kept).reduce((a, b) => a + b, 0)}.` : ""))) : null,
     driverApp() && todo().length ? shareLine() : null,      // in the app: shared for the whole route, said once at the top
     el("h2", {}, todo().length > 1 ? `Your route: ${todo().length} stops` : "Your deliveries"),
     todo().length > 1 && notLoaded().length < todo().filter(x => x.status !== "out").length ? el("p", { class: "sub" }, `Loaded ${todo().filter(x => x.status !== "out").length - notLoaded().length} of ${todo().filter(x => x.status !== "out").length}`) : null,
@@ -187,14 +268,24 @@ function render() {
   syncGeo();
 }
 async function load() {
-  try { data = await rpc("driver_view"); }
+  try { data = await rpc("driver_view"); offline = false; queue().forEach(applyLocal); saveCache(); }
   catch (e) {
     if (e.code === "LP403") { data = null; start(); }
     else if (e.code === "42501") { data = null; note("This link cannot open the driver page", "Ask the shop for a driver link."); }
+    else if (noSignal(e)) offline = true;      // keep showing what this phone has
   }
 }
 // Redraw only when something changed: rebuilding the page under a finger can swallow a tap.
-const refresh = async () => { if (data && !busy && askProblem == null && askDone == null && askLoad == null && noteFor == null) { const before = JSON.stringify(data); await load(); if (JSON.stringify(data) !== before) render(); } };
+const refresh = async () => {
+  if (!data || busy || askProblem != null || askDone != null || askLoad != null || noteFor != null) return;
+  const before = JSON.stringify(data), was = offline + "|" + queue().length + "|" + JSON.stringify(kept);
+  const sent = queue().length || Object.keys(kept).length ? await flush() : 0;
+  await load();
+  if (sent) toast(`Signal is back: ${sent} saved ${sent === 1 ? "item was" : "items were"} sent.`);
+  if (JSON.stringify(data) !== before || was !== offline + "|" + queue().length + "|" + JSON.stringify(kept)) render();
+};
+window.addEventListener("online", () => refresh());
+setInterval(() => { if (offline || queue().length || Object.keys(kept).length) refresh(); }, 10000);      // waiting for signal: look more often
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); else syncGeo(); });   // back from the maps app
 async function start() {
   if (!readLink(true)) return note("Deliveries", "Type the access code the shop gave you. It works once; after that this phone stays signed in.", false, true);
@@ -202,8 +293,18 @@ async function start() {
   if (s === "pending") return note("Waiting for the shop", `This phone (“${deviceLabel()}”) needs the owner's OK once. Ask the shop to approve it; this page opens by itself after that.`, true);
   if (s === "blocked") return note("This phone has been blocked", "Ask the shop if you think this is a mistake.");
   if (s === "gone") return note("This sign-in is no longer active", "Ask the shop for a new access code and type it here.", false, true);
-  if (s === "offline") return note("No connection", "Trying again in a few seconds…", true);
+  await countKept();
+  if (s === "offline") {
+    const c = readCache();      // opened with no signal: show the stops this phone already has, and keep trying
+    if (!c) return note("No connection", "Trying again in a few seconds…", true);
+    data = c; offline = true; queue().forEach(applyLocal); render();
+    return;
+  }
   await load(); render();
+  if (queue().length || Object.keys(kept).length) refresh();
 }
+// The page's own files are kept by the browser so it still opens with no signal (network first: an update is never
+// held back). Not inside the iPhone app's web view, which has no such keeper.
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 setInterval(refresh, 30000);
 start();
