@@ -44,6 +44,7 @@ const ICONS = {
   download: "M12 4v11M7 11l5 5 5-5M5 20h14",
   back: "M15 5l-7 7 7 7",
   check: "M5 12.5l4.5 4.5L19 7.5",
+  refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7",
 };
 function icon(name, size = 18) {
   const NS = "http://www.w3.org/2000/svg", s = document.createElementNS(NS, "svg"), p = document.createElementNS(NS, "path");
@@ -199,16 +200,20 @@ async function mediaUrl(path) {                           // a file -> a private
   return blobUrls.get(path);
 }
 // A thumbnail tile for one file. Click opens it full size (photo) or plays it (video).
-function mediaTile(m) {
-  const video = m.type === "video", ready = m.state === "ready";
+// `del` (optional): a function that deletes the file after asking; the dashboard passes it, so its tiles can delete.
+function mediaTile(m, del) {
+  if (typeof del !== "function") del = null;
+  const video = m.type === "video", hidden = !video && m.state === "failed", ready = m.state === "ready" || hidden;   // "failed" photo = held back from the customer
   const t = el("button", { class: "tile" + (video ? " vid" : ""), type: "button", title: [m.kind === "bloom" ? "Arrangement" : m.kind === "proof" ? "Delivery proof" : "Other", m.by, fmtStamp(m.at), m.note].filter(Boolean).join(" · "),
-    onclick: () => ready ? viewMedia(m) : toast(m.state === "archived" ? "This video is over 60 days old: it is kept on the shop PC, in OneDrive > Blooming Treasure Orders." : "The shop PC is still compressing this video. It needs to be switched on.") });
+    onclick: () => ready ? viewMedia(m, del) : del ? del(m, m.state === "archived" ? "This video is over 60 days old: it is kept on the shop PC." : "The shop PC is still compressing this video.")
+      : toast(m.state === "archived" ? "This video is over 60 days old: it is kept on the shop PC, in OneDrive > Blooming Treasure Orders." : "The shop PC is still compressing this video. It needs to be switched on.") });
   if (ready || (video && m.state !== "uploaded")) mediaUrl(video ? m.path + ".jpg" : m.path).then(u => t.prepend(el("img", { src: u, alt: "" }))).catch(() => {});
   t.append(el("span", { class: "tag " + m.kind }, m.kind === "bloom" ? "Arrangement" : m.kind === "proof" ? "Proof" : "Other"));
   if (video) t.append(el("span", { class: "badge" }, m.state === "uploaded" ? "Processing…" : m.state === "archived" ? "On shop PC" : icon("play", 16)));
+  if (hidden) t.append(el("span", { class: "badge" }, "Hidden from customer"));
   return t;
 }
-async function viewMedia(m) {
+async function viewMedia(m, del) {
   const box = el("div", { class: "lightbox", role: "dialog", "aria-modal": "true", "aria-label": "Photo or video", onclick: e => e.target === box && box.remove() }, el("div", { class: "center" }, "Loading…"));
   document.body.append(box);
   try {
@@ -216,6 +221,7 @@ async function viewMedia(m) {
     box.replaceChildren(
       m.type === "video" ? el("video", { src: url, controls: true, autoplay: true, playsinline: true }) : el("img", { src: url, alt: "" }),
       el("div", { class: "bar" }, el("span", {}, [m.by, fmtStamp(m.at), m.note].filter(Boolean).join(" · ")),
+        typeof del === "function" && el("button", { class: "btn del", type: "button", onclick: async () => { if (await del(m)) box.remove(); } }, "Delete"),
         el("a", { class: "btn", href: url, download: name }, icon("download", 16), " Save"), el("button", { class: "btn", type: "button", onclick: () => box.remove() }, "Close")));
   } catch (e) { box.remove(); toast(e.message, true); }
 }

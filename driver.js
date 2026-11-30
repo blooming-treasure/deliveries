@@ -69,22 +69,35 @@ function shareLine() {
 }
 
 const stage = o => o.status === "ready" ? "Ready to load" : o.status === "preparing" ? "Being made" : "Not started yet";
+// The route (2026-11-30): the shop sends the stops in driving order. `todo` = the stops still to do, in that order.
+const where = o => o.recipient ? [o.recipient.address, o.recipient.city, o.recipient.state, o.recipient.zip].filter(Boolean).join(", ") : "";
+const todo = () => data ? data.mine.filter(o => o.status !== "delivered" && o.problem !== "failed") : [];
+function routeLink() {      // every stop left, in order, as one trip in Google Maps (it takes up to 9 stops before the last)
+  const xs = todo().map(where).filter(Boolean).slice(0, 10);
+  if (xs.length < 2) return null;
+  const url = "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=" + encodeURIComponent(xs[xs.length - 1]) + "&waypoints=" + xs.slice(0, -1).map(encodeURIComponent).join("%7C");
+  return el("div", { class: "row" }, el("a", { class: "btn", href: url, target: "_blank", rel: "noopener noreferrer" }, icon("pin"), ` Whole route in Google Maps (${xs.length} stops)`));
+}
 function mine(o) {
   const r = o.recipient, B = (label, fn, cls) => el("button", { class: "btn " + (cls || ""), type: "button", disabled: busy, onclick: fn }, label);
-  const full = r ? [r.address, r.city, r.state, r.zip].filter(Boolean).join(", ") : "";
+  const full = where(o);
   const done = o.status === "delivered", out = o.status === "out", failed = o.problem === "failed";
+  const left = todo(), at = left.indexOf(o), next = at === 0, many = left.length > 1;
+  const things = (o.items || []).filter(i => i && i.name).map(i => (Number(i.qty) > 1 ? i.qty + " × " : "") + i.name);
   const files = el("div", { class: "row" }, B([icon("camera"), " Photo / video"], () => addFiles(o, document.getElementById("cam"))), B("From my phone", () => addFiles(o, document.getElementById("lib"))));
   return el("div", { class: "tk" + (done ? " done" : "") },
     el("div", { class: "top" }, el("b", {}, o.arrangement || "Order"),
       el("span", { class: "pill" + (failed ? " w" : out ? " now" : "") }, done ? "Delivered" : failed ? "Not delivered" : out ? "On your way" : stage(o))),
-    el("p", { class: "sub" }, [o.order, o.due_window, o.tone === "quiet" && "Sympathy"].filter(Boolean).join(" · ")),
+    el("p", { class: "sub" }, [many && at >= 0 && (next ? "Next stop" : `Stop ${at + 1} of ${left.length}`), o.order, o.due_window, o.tone === "quiet" && "Sympathy"].filter(Boolean).join(" · ")),
+    !done && things.length > 1 && el("p", { class: "sub" }, "Take: " + things.join(", ")),
     !done && r && el("p", { class: "addr" }, el("b", {}, r.name || o.for || ""), el("br"), full),
     !done && !r && el("p", { class: "sub" }, "For " + (o.for || "the recipient") + ". The address is on the ticket."),
     !done && o.instructions && el("p", { class: "say" }, o.instructions),
     !done && r && el("div", { class: "row" },
       el("a", { class: "btn", href: "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(full), target: "_blank", rel: "noopener noreferrer" }, icon("pin"), " Navigate"),
       r.phone && el("a", { class: "btn", href: "tel:" + r.phone }, icon("phone"), " Call")),
-    !done && !out && el("div", { class: "row" }, B("Start delivery", () => act(o, "start"), "p")),
+    // the customer is told "on its way" at this tap, so on a route only the next stop offers it as the main button
+    !done && !out && el("div", { class: "row" }, B(many && !next && !failed ? "Start this one now instead" : "Start delivery", () => act(o, "start"), many && !next ? "" : "p")),
     out && !failed && shareLine(),
     (out || done) && files, (out || done) && upLine(o),
     out && askProblem !== o.id && el("div", { class: "row" }, B("Delivered", () => act(o, "delivered"), "p"), B("Problem", () => { askProblem = o.id; render(); }, "d")),
@@ -106,7 +119,8 @@ function render() {
   if (!data) return;
   app.replaceChildren(
     el("h1", {}, "Hi " + data.me.name.split(" ")[0]),
-    el("h2", {}, "Your deliveries"),
+    el("h2", {}, todo().length > 1 ? `Your route: ${todo().length} stops` : "Your deliveries"),
+    routeLink(),
     ...(data.mine.length ? data.mine.map(mine) : [el("div", { class: "empty" }, "Nothing assigned to you right now.")]),
     el("h2", {}, "Waiting for a driver today"),
     ...(data.open.length ? data.open.map(open) : [el("div", { class: "empty" }, "No deliveries waiting.")]));
