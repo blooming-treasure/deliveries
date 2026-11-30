@@ -2,11 +2,34 @@
 // The driver's page: my deliveries, navigate, start, share my position, add photos and videos, delivered / problem.
 const app = document.getElementById("app");
 let data = null, busy = false, askProblem = null;
+let askDone = null, askLoad = null, noteFor = null;      // which stop has its "delivered" / "not loaded" / address-note box open
+const noPhoto = {};      // order id -> true: the driver said no photo is possible here
 const ups = {};          // order id -> { done, total, pct, failed } for uploads still running
 
 async function act(o, action, arg = {}) {
   if (busy) return; busy = true; render();
-  try { await rpc("driver_action", { p_order: o.id, p_action: action, p_arg: { nonce: nonce(), ...arg } }); askProblem = null; await load(); toast("Saved: " + o.order); }
+  try {
+    await rpc("driver_action", { p_order: o.id, p_action: action, p_arg: { nonce: nonce(), ...arg } }); askProblem = askDone = askLoad = null; await load();
+    const next = action === "delivered" ? todo()[0] : null;      // after a stop: straight on to the next one
+    if (next && next.status !== "out") { toast(`Delivered. Next: ${(next.recipient && next.recipient.name) || next.for || next.order}`, false, ["Start it", () => startStop(next)]); window.scrollTo(0, 0); }
+    else toast(action === "delivered" && !todo().length ? "Delivered. That was the last stop." : "Saved: " + o.order);
+  }
+  catch (e) { toast("Not saved: " + e.message, true); }
+  finally { busy = false; render(); }
+}
+// ---- Load-up checklist: tick each stop as it goes in the car. Kept on this phone for today only. Starting a route
+// with a stop not ticked asks once, so nothing is left behind at the shop.
+const dayKey = () => new Date().toLocaleDateString("en-CA");
+function loadedSet() { try { const j = JSON.parse(store.get("loop_loaded") || "{}"); return new Set(j.day === dayKey() ? j.ids : []); } catch (e) { return new Set(); } }
+function setLoaded(id, on) { const s = loadedSet(); if (on) s.add(id); else s.delete(id); store.set("loop_loaded", JSON.stringify({ day: dayKey(), ids: [...s] })); render(); }
+const notLoaded = () => { const s = loadedSet(); return todo().filter(x => x.status !== "out" && !s.has(x.id)); };
+function startStop(o, anyway) {
+  if (!anyway && todo().length > 1 && notLoaded().length) { askLoad = o.id; render(); return; }
+  act(o, "start");
+}
+async function saveAddrNote(o, text) {
+  if (busy) return; busy = true; render();
+  try { await rpc("addr_note_set", { p_order: o.id, p_text: text }); noteFor = null; await load(); toast(text.trim() ? "Note saved for this address" : "Note removed"); }
   catch (e) { toast("Not saved: " + e.message, true); }
   finally { busy = false; render(); }
 }
@@ -55,8 +78,10 @@ window.btDriverState = s => { if (["asking", "on", "weak", "denied", "idle"].inc
 async function syncGeo() {
   const app = driverApp();
   if (app) {
-    const ids = shareOff ? [] : outNow().map(o => o.id), sig = ids.join(",") + "|" + auth.key;
-    if (sig !== syncGeo.sent) { syncGeo.sent = sig; if (ids.length && geo === "idle") geo = "asking"; app.postMessage({ out: ids, k: auth.key, d: auth.device }); }
+    // On duty = there are stops left on my route. The shop's owner sees where I am for that time (and only then);
+    // a customer still sees me only while THEIR delivery is on its way.
+    const duty = !shareOff && todo().length > 0, ids = shareOff ? [] : outNow().map(o => o.id), sig = duty + "|" + ids.join(",") + "|" + auth.key;
+    if (sig !== syncGeo.sent) { syncGeo.sent = sig; if (duty && geo === "idle") geo = "asking"; if (!duty) geo = "idle"; app.postMessage({ duty, out: ids, k: auth.key, d: auth.device }); }
     return;
   }
   const want = outNow().length > 0 && !shareOff && "geolocation" in navigator && document.visibilityState === "visible";
@@ -78,7 +103,7 @@ function shareLine() {
   if (geo === "denied") return el("div", { class: "share off" }, el("span", {}, app ? "Location is switched off for BT Driver. Turn it on in the phone's Settings > BT Driver > Location to show the customer a map."
     : "This phone is blocking location for this page. Allow it in the browser's site settings to show the customer a map."));
   if (geo === "weak") return el("div", { class: "share off" }, el("span", {}, "Can't get a location fix right now. Still trying."), link("Stop", () => setShare(false)));
-  return el("div", { class: "share" }, el("span", {}, geo !== "on" ? "Getting your location…" : app ? "The customer and the shop can see where you are, also while your maps app is open."
+  return el("div", { class: "share" }, el("span", {}, geo !== "on" ? "Getting your location…" : app ? "The shop can see where you are while you have stops left, also behind your maps app. A customer sees you only while their delivery is on its way."
     : "The customer and the shop can see where you are while this page is open."), link("Stop sharing", () => setShare(false)));
 }
 
@@ -104,17 +129,35 @@ function mine(o) {
       el("span", { class: "pill" + (failed ? " w" : out ? " now" : "") }, done ? "Delivered" : failed ? "Not delivered" : out ? "On your way" : stage(o))),
     el("p", { class: "sub" }, [many && at >= 0 && (next ? "Next stop" : `Stop ${at + 1} of ${left.length}`), o.order, o.due_window, o.tone === "quiet" && "Sympathy"].filter(Boolean).join(" · ")),
     !done && things.length > 1 && el("p", { class: "sub" }, "Take: " + things.join(", ")),
+    !done && !out && many && el("label", { class: "tick" }, el("input", { type: "checkbox", checked: loadedSet().has(o.id), onchange: e => setLoaded(o.id, e.target.checked) }), " Loaded in the car"),
+    !done && o.eta && left.some(x => x.status === "out") && el("p", { class: "sub" }, (out ? "Arriving about " : "You should reach it about ") + fmtTime(o.eta)),
     !done && r && el("p", { class: "addr" }, el("b", {}, r.name || o.for || ""), el("br"), full),
+    !done && o.addr_note && noteFor !== o.id && el("p", { class: "say" }, "Note for this address: " + o.addr_note),
+    !done && r && noteFor !== o.id && el("button", { class: "lnk", type: "button", onclick: () => { noteFor = o.id; render(); } }, o.addr_note ? "Change the address note" : "Add a note for this address (gate code, which door)"),
+    !done && noteFor === o.id && el("div", { class: "row" }, el("input", { class: "in", id: "an-" + o.id, type: "text", maxlength: 300, value: o.addr_note || "", placeholder: "Gate code, which door, where to park", "aria-label": "Note for this address" }),
+      B("Save", () => saveAddrNote(o, document.getElementById("an-" + o.id).value), "p"), B("Back", () => { noteFor = null; render(); })),
     !done && !r && el("p", { class: "sub" }, "For " + (o.for || "the recipient") + ". The address is on the ticket."),
     !done && o.instructions && el("p", { class: "say" }, o.instructions),
     !done && r && el("div", { class: "row" },
       el("a", { class: "btn", href: "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(full), target: "_blank", rel: "noopener noreferrer" }, icon("pin"), " Navigate"),
       r.phone && el("a", { class: "btn", href: "tel:" + r.phone }, icon("phone"), " Call")),
     // the customer is told "on its way" at this tap, so on a route only the next stop offers it as the main button
-    !done && !out && el("div", { class: "row" }, B(many && !next && !failed ? "Start this one now instead" : "Start delivery", () => act(o, "start"), many && !next ? "" : "p")),
-    out && !failed && shareLine(),
-    (out || done) && files, (out || done) && upLine(o),
-    out && askProblem !== o.id && el("div", { class: "row" }, B("Delivered", () => act(o, "delivered"), "p"), B("Problem", () => { askProblem = o.id; render(); }, "d")),
+    !done && !out && askLoad !== o.id && el("div", { class: "row" }, B(many && !next && !failed ? "Start this one now instead" : "Start delivery", () => startStop(o), many && !next ? "" : "p")),
+    !done && !out && askLoad === o.id && el("div", { class: "ask" }, el("b", {}, `${notLoaded().length} stop${notLoaded().length === 1 ? " is" : "s are"} not ticked as loaded:`),
+      el("span", {}, notLoaded().map(x => (x.recipient && x.recipient.name) || x.for || x.order).join(", ")),
+      el("div", { class: "row" }, B("Start anyway", () => startStop(o, true), "p"), B("Back", () => { askLoad = null; render(); }))),
+    out && !failed && !driverApp() && shareLine(),
+    (out || done) && askDone !== o.id && files, (out || done) && upLine(o),
+    out && askProblem !== o.id && askDone !== o.id && el("div", { class: "row" }, B("Delivered", () => { askDone = o.id; render(); }, "p"), B("Problem", () => { askProblem = o.id; render(); }, "d")),
+    // Delivered = the door photo first, then who has the flowers. Two taps at the door, and there is always proof.
+    out && askDone === o.id && el("div", { class: "ask" },
+      (o.media > 0 || ups[o.id]) ? el("b", {}, ups[o.id] ? "Sending the photo…" : "Photo saved. Who has the flowers?")
+        : noPhoto[o.id] ? el("b", {}, "No photo. Who has the flowers?")
+        : [el("b", {}, "First, the photo at the door"), el("div", { class: "row" }, B([icon("camera"), " Take the photo"], () => addFiles(o, document.getElementById("cam")), "p"), B("From my phone", () => addFiles(o, document.getElementById("lib"))),
+            B("No photo possible", () => { noPhoto[o.id] = true; render(); }))],
+      (o.media > 0 || noPhoto[o.id]) && !ups[o.id] && el("div", { class: "row" },
+        ["Recipient", "Front desk", "Family / neighbor", "Left at the door"].map(x => B(x, () => act(o, "delivered", { note: "Left with: " + x + (noPhoto[o.id] && !(o.media > 0) ? " (no photo possible)" : "") }), "p"))),
+      el("div", { class: "row" }, B("Back", () => { askDone = null; render(); }))),
     out && askProblem === o.id && el("div", { class: "row" },
       ["Nobody home", "Wrong address", "Refused", "Other"].map(x => B(x, () => act(o, "problem", { reason: x }), "d")), B("Back", () => { askProblem = null; render(); })));
 }
@@ -133,11 +176,14 @@ function render() {
   if (!data) return;
   app.replaceChildren(
     el("h1", {}, "Hi " + data.me.name.split(" ")[0]),
+    driverApp() && todo().length ? shareLine() : null,      // in the app: shared for the whole route, said once at the top
     el("h2", {}, todo().length > 1 ? `Your route: ${todo().length} stops` : "Your deliveries"),
+    todo().length > 1 && notLoaded().length < todo().filter(x => x.status !== "out").length ? el("p", { class: "sub" }, `Loaded ${todo().filter(x => x.status !== "out").length - notLoaded().length} of ${todo().filter(x => x.status !== "out").length}`) : null,
     routeLink(),
     ...(data.mine.length ? data.mine.map(mine) : [el("div", { class: "empty" }, "Nothing assigned to you right now.")]),
     el("h2", {}, "Waiting for a driver today"),
-    ...(data.open.length ? data.open.map(open) : [el("div", { class: "empty" }, "No deliveries waiting.")]));
+    ...(data.open.length ? data.open.map(open) : [el("div", { class: "empty" }, "No deliveries waiting.")]),
+    data.day && (data.day.stops || data.day.miles > 0) ? el("p", { class: "sub day" }, `Today: ${data.day.stops} delivered` + (data.day.miles > 0 ? ` · about ${data.day.miles} miles` : "")) : null);
   syncGeo();
 }
 async function load() {
@@ -148,7 +194,7 @@ async function load() {
   }
 }
 // Redraw only when something changed: rebuilding the page under a finger can swallow a tap.
-const refresh = async () => { if (data && !busy && askProblem == null) { const before = JSON.stringify(data); await load(); if (JSON.stringify(data) !== before) render(); } };
+const refresh = async () => { if (data && !busy && askProblem == null && askDone == null && askLoad == null && noteFor == null) { const before = JSON.stringify(data); await load(); if (JSON.stringify(data) !== before) render(); } };
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); else syncGeo(); });   // back from the maps app
 async function start() {
   if (!readLink(true)) return note("Deliveries", "Type the access code the shop gave you. It works once; after that this phone stays signed in.", false, true);
