@@ -207,6 +207,18 @@ async function syncGeo() {
   }
 }
 function setShare(on) { shareOff = !on; store.set("loop_driver_share", on ? "on" : "off"); syncGeo(); render(); }
+// The shop's owner is told ONE WORD about this phone's location sharing (never a position): on, asking, weak, denied,
+// off or idle. So a phone that is not sharing shows up in the Orders app instead of going unnoticed (2026-12-01: a
+// delivery was driven with no route recorded and nobody could tell why). Sent on a change, and every 5 minutes
+// while this page is on screen.
+function tellGeo(again) {
+  if (!data || offline) return;
+  const state = shareOff ? "off" : !driverApp() && !("geolocation" in navigator) ? "denied" : geo, stops = todo().length, sig = state + "|" + stops;
+  if (!again && sig === tellGeo.sent) return;
+  tellGeo.sent = sig;
+  rpc("driver_geo", { p_state: state, p_app: !!driverApp(), p_stops: stops }).catch(() => { tellGeo.sent = ""; });
+}
+setInterval(() => { if (document.visibilityState === "visible") tellGeo(true); }, 300000);
 function shareLine() {
   const app = !!driverApp();
   if (!app && !("geolocation" in navigator)) return null;
@@ -313,6 +325,7 @@ function render() {
     ...(data.open.length ? data.open.map(open) : [el("div", { class: "empty" }, "No deliveries waiting.")]),
     data.day && (data.day.stops || data.day.miles > 0) ? el("p", { class: "sub day" }, `Today: ${data.day.stops} delivered` + (data.day.miles > 0 ? ` · about ${data.day.miles} miles` : "")) : null);
   syncGeo();
+  tellGeo();
 }
 async function load() {
   try { data = await rpc("driver_view"); offline = false; queue().forEach(applyLocal); saveCache(); }
