@@ -310,12 +310,43 @@ function note(title, text, again, code) {
   app.replaceChildren(el("div", { class: "center" }, el("h1", {}, title), el("p", {}, text), code && codeBox(() => start())));
   clearTimeout(note.t); if (again) note.t = setTimeout(start, 8000);
 }
+// ---- Refresh (owner, 2026-12-01): updates to this page reach the phone without a cable. The button fetches the
+// page's own files again, past the copy the phone keeps for a few minutes, and reloads. Taps and photos waiting for a
+// signal are kept on the phone, so they survive it. A red dot shows when a newer version has been published.
+const APPV = { mine: null, told: false, fresh: false };
+const appFiles = () => [location.href.split("#")[0], "lib.js", "driver.js"].map(u => new URL(u, location.href).href);
+async function refreshApp() {
+  if (Object.keys(ups).length) return toast("A photo is still being sent. Try again in a moment.", true);
+  const b = document.getElementById("refresh");
+  if (b) { b.disabled = true; b.classList.add("spin"); }
+  try { await Promise.all(appFiles().map(u => fetch(u, { cache: "reload" }))); } catch (e) { /* no signal: a plain reload is all that can be done */ }
+  location.reload();
+}
+async function appVersion(how) {       // a short fingerprint of driver.js: the kept copy ("force-cache") or the published one ("no-store")
+  const r = await fetch(new URL("driver.js", location.href), { method: how === "no-store" ? "HEAD" : "GET", cache: how });
+  return r.ok ? r.headers.get("etag") || r.headers.get("last-modified") || "" : "";
+}
+async function appCheck() {
+  try {
+    if (APPV.mine == null) APPV.mine = await appVersion("force-cache");
+    const now = await appVersion("no-store");
+    if (!now || !APPV.mine || now === APPV.mine || APPV.fresh) return;
+    APPV.fresh = true;
+    const b = document.getElementById("refresh");
+    if (b) { b.classList.add("new"); b.title = "A newer version is ready. Tap to refresh."; }
+    if (!APPV.told) { APPV.told = true; toast("A newer version of the app is ready.", false, ["Refresh", refreshApp]); }
+  } catch (e) { /* no signal, or the host hides these headers: the button still works */ }
+}
+setTimeout(appCheck, 8000);
+setInterval(() => { if (document.visibilityState === "visible") appCheck(); }, 300000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") appCheck(); });
 function render() {
   if (!data) return;
   const typing = chat.inp && document.activeElement === chat.inp;      // a redraw must not take the keyboard away
   setTimeout(() => { if (typing && chat.id && chat.inp.isConnected) chat.inp.focus(); }, 0);
   app.replaceChildren(
-    el("h1", {}, "Hi " + data.me.name.split(" ")[0]),
+    el("div", { class: "hd" }, el("h1", {}, "Hi " + data.me.name.split(" ")[0]),
+      el("button", { id: "refresh", class: "rbtn" + (APPV.fresh ? " new" : ""), type: "button", title: APPV.fresh ? "A newer version is ready. Tap to refresh." : "Get the latest version of this app", onclick: refreshApp }, icon("refresh", 18), " Refresh")),
     offline || queue().length || Object.keys(kept).length ? el("div", { class: "share off" }, el("span", {}, (offline ? "No signal. Keep working: taps and photos are saved on this phone and sent when the signal is back."
       : "Sending what was saved on this phone…") + ((queue().length || Object.keys(kept).length) ? ` Waiting: ${queue().length + Object.values(kept).reduce((a, b) => a + b, 0)}.` : ""))) : null,
     driverApp() && todo().length ? shareLine() : null,      // in the app: shared for the whole route, said once at the top
