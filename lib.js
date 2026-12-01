@@ -67,11 +67,19 @@ const nonce = () => Date.now().toString(36) + Math.random().toString(36).slice(2
 const auth = { key: "", device: "" };
 // keepInAddress: the driver page keeps "#k=…&d=…" in the address so a bookmark or home-screen icon still opens
 // this driver's page on this phone (phones wipe saved page data). The dashboard takes it out of the address bar.
+// A link NEVER silently replaces a sign-in this device already has (security review, 2026-12-01): a link somebody
+// sent could otherwise sign this device out (a code sign-in has no other copy of its key) or into another person's
+// sign-in. When the link differs from what is saved, the saved sign-in is tried first; the link's is used only if
+// the saved one no longer works (hello() decides). To change person on purpose: sign out, then open the link.
 function readLink(keepInAddress) {
   const h = location.hash.slice(1), q = h.includes("=") ? new URLSearchParams(h) : null;
-  const linkKey = q ? q.get("k") || "" : /^[\w-]{20,}$/.test(h) ? h : "";
-  auth.key = linkKey || store.get("loop_key") || store.get("loop_staff_key") || store.get("loop_driver_key");
-  auth.device = (q && q.get("d")) || store.get("loop_device") || randomSecret(32);
+  const linkKey = q ? q.get("k") || "" : /^[\w-]{20,}$/.test(h) ? h : "", linkDev = (q && q.get("d")) || "";
+  const savedKey = store.get("loop_key") || store.get("loop_staff_key") || store.get("loop_driver_key"), savedDev = store.get("loop_device");
+  auth.link = null; auth.keep = !!keepInAddress;
+  if (linkKey && savedKey && (linkKey !== savedKey || (linkDev && savedDev && linkDev !== savedDev))) {
+    auth.key = savedKey; auth.device = savedDev || randomSecret(32);
+    auth.link = { key: linkKey, device: linkDev || auth.device };
+  } else { auth.key = linkKey || savedKey; auth.device = linkDev || savedDev || randomSecret(32); }
   store.set("loop_key", auth.key); store.set("loop_device", auth.device);
   if (!auth.key) return false;
   if (keepInAddress) history.replaceState(null, "", location.pathname + "#k=" + auth.key + "&d=" + auth.device);
@@ -123,8 +131,20 @@ async function rpc(fn, body = {}, signed = true) {
 }
 // -> "approved" | "pending" | "blocked" | "gone" (link switched off) | "offline"
 async function hello() {
-  try { const h = await rpc("dash_hello", { p_label: deviceLabel() }); auth.name = h.name; auth.role = h.role; return h.state; }
-  catch (e) { return e.code === "42501" ? "gone" : "offline"; }
+  let state;
+  try { const h = await rpc("dash_hello", { p_label: deviceLabel() }); auth.name = h.name; auth.role = h.role; state = h.state; }
+  catch (e) { state = e.code === "42501" ? "gone" : "offline"; }
+  if (auth.link && state !== "offline") {      // the page was opened with a link that differs from the saved sign-in (see readLink)
+    const link = auth.link; auth.link = null;
+    if (state === "approved") {                // the saved sign-in works: it stays, the link is dropped
+      if (link.key !== auth.key) setTimeout(() => toast(`This device is already signed in${auth.name ? " as " + auth.name : ""}. To use that link, sign out first.`, true), 800);
+      return state;
+    }
+    auth.key = link.key; auth.device = link.device; store.set("loop_key", auth.key); store.set("loop_device", auth.device);
+    if (auth.keep) history.replaceState(null, "", location.pathname + "#k=" + auth.key + "&d=" + auth.device);
+    return hello();
+  }
+  return state;
 }
 
 // ---------------------------------------------------------------- small helpers
