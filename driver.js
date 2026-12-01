@@ -249,13 +249,14 @@ function mine(o) {
   const things = (o.items || []).filter(i => i && i.name).map(i => (Number(i.qty) > 1 ? i.qty + " × " : "") + i.name);
   const files = el("div", { class: "row" }, B([icon("camera"), " Photo / video"], () => addFiles(o, document.getElementById("cam"))), B("From my phone", () => addFiles(o, document.getElementById("lib"))));
   return el("div", { class: "tk" + (done ? " done" : "") },
-    el("div", { class: "top" }, el("b", {}, o.arrangement || "Order"),
+    // the person first, in bold, then the address (owner, 2026-12-01); what to take comes after
+    el("div", { class: "top" }, el("b", { class: "who" }, (r && r.name) || o.for || o.arrangement || "Order"),
       el("span", { class: "pill" + (failed ? " w" : out ? " now" : "") }, done ? "Delivered" : failed ? "Not delivered" : out ? "On your way" : stage(o))),
+    !done && r && full && el("p", { class: "addr" }, full),
     el("p", { class: "sub" }, [many && at >= 0 && (next ? "Next stop" : `Stop ${at + 1} of ${left.length}`), ordNo(o.order), o.due_window, o.tone === "quiet" && "Sympathy", o.waiting && "saved on this phone, waiting for signal"].filter(Boolean).join(" · ")),
-    !done && things.length > 1 && el("p", { class: "sub" }, "Take: " + things.join(", ")),
+    (things.length || o.arrangement) && ((r && r.name) || o.for) && el("p", { class: "sub" }, (done ? "" : "Take: ") + (things.length ? things.join(", ") : o.arrangement)),
     !done && !out && many && el("label", { class: "tick" }, el("input", { type: "checkbox", checked: loadedSet().has(o.id), onchange: e => setLoaded(o.id, e.target.checked) }), " Loaded in the car"),
     !done && o.eta && left.some(x => x.status === "out") && el("p", { class: "sub" }, (out ? "Arriving about " : "You should reach it about ") + fmtTime(o.eta)),
-    !done && r && el("p", { class: "addr" }, el("b", {}, r.name || o.for || ""), el("br"), full),
     !done && o.addr_note && noteFor !== o.id && el("p", { class: "say" }, "Note for this address: " + o.addr_note),
     !done && r && noteFor !== o.id && el("button", { class: "lnk", type: "button", onclick: () => { noteFor = o.id; render(); } }, o.addr_note ? "Change the address note" : "Add a note for this address (gate code, which door)"),
     !done && noteFor === o.id && el("div", { class: "row" }, el("input", { class: "in", id: "an-" + o.id, type: "text", maxlength: 300, value: o.addr_note || "", placeholder: "Gate code, which door, where to park", "aria-label": "Note for this address" }),
@@ -299,8 +300,9 @@ function mine(o) {
 }
 function open(o) {
   return el("div", { class: "tk" },
-    el("div", { class: "top" }, el("b", {}, o.arrangement || "Order"), el("span", { class: "pill" }, stage(o))),
-    el("p", { class: "sub" }, [ordNo(o.order), o.for && "For " + o.for, [o.city, o.zip].filter(Boolean).join(" "), o.due_window].filter(Boolean).join(" · ")),
+    el("div", { class: "top" }, el("b", { class: "who" }, o.for || o.arrangement || "Order"), el("span", { class: "pill" }, stage(o))),
+    el("p", { class: "addr" }, [o.city, o.zip].filter(Boolean).join(" ")),
+    el("p", { class: "sub" }, [ordNo(o.order), o.for && o.arrangement, o.due_window].filter(Boolean).join(" · ")),
     el("div", { class: "row" }, el("button", { class: "btn", type: "button", disabled: busy, onclick: () => act(o, "claim") }, "Take this delivery")));
 }
 
