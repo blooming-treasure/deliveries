@@ -87,8 +87,10 @@ const dayKey = () => new Date().toLocaleDateString("en-CA");
 function loadedSet() { try { const j = JSON.parse(store.get("loop_loaded") || "{}"); return new Set(j.day === dayKey() ? j.ids : []); } catch (e) { return new Set(); } }
 function setLoaded(id, on) { const s = loadedSet(); if (on) s.add(id); else s.delete(id); store.set("loop_loaded", JSON.stringify({ day: dayKey(), ids: [...s] })); render(); }
 const notLoaded = () => { const s = loadedSet(); return todo().filter(x => x.status !== "out" && !s.has(x.id)); };
+// Start tells the customer "on its way". Two things are asked first: flowers the shop has not marked ready yet
+// (2026-12-01: a test tap on an order that was not even made nearly sent that message), and stops not ticked as loaded.
 function startStop(o, anyway) {
-  if (!anyway && todo().length > 1 && notLoaded().length) { askLoad = o.id; render(); return; }
+  if (!anyway && (o.status !== "ready" || (todo().length > 1 && notLoaded().length))) { askLoad = o.id; render(); return; }
   act(o, "start");
 }
 // ---- Two small chats per stop (2026-11-30), both through the shop, never from the driver's own number:
@@ -278,8 +280,10 @@ function mine(o) {
     chat.id === o.id && chatPanel(o),
     // the customer is told "on its way" at this tap, so on a route only the next stop offers it as the main button
     !done && !out && askLoad !== o.id && el("div", { class: "row" }, B(many && !next && !failed ? "Start this one now instead" : "Start delivery", () => startStop(o), many && !next ? "" : "p")),
-    !done && !out && askLoad === o.id && el("div", { class: "ask" }, el("b", {}, `${notLoaded().length} stop${notLoaded().length === 1 ? " is" : "s are"} not ticked as loaded:`),
-      el("span", {}, notLoaded().map(x => (x.recipient && x.recipient.name) || x.for || ordNo(x.order)).join(", ")),
+    !done && !out && askLoad === o.id && el("div", { class: "ask" },
+      o.status !== "ready" && el("b", {}, "The shop has not marked this order ready yet. Starting tells the customer the flowers are on their way."),
+      todo().length > 1 && notLoaded().length ? [el("b", {}, `${notLoaded().length} stop${notLoaded().length === 1 ? " is" : "s are"} not ticked as loaded:`),
+        el("span", {}, notLoaded().map(x => (x.recipient && x.recipient.name) || x.for || ordNo(x.order)).join(", "))] : null,
       el("div", { class: "row" }, B("Start anyway", () => startStop(o, true), "p"), B("Back", () => { askLoad = null; render(); }))),
     out && !failed && !driverApp() && shareLine(),
     (done || out && itemsOk) && askDone !== o.id && files, (out || done) && upLine(o),
