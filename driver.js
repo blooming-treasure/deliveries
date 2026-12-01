@@ -5,6 +5,7 @@ let data = null, busy = false, askProblem = null;
 let askDone = null, askLoad = null, noteFor = null;      // which stop has its "delivered" / "not loaded" / address-note box open
 let nobody = null;       // which stop has its "nobody home: what now?" box open
 const noPhoto = {};      // order id -> true: the driver said no photo is possible here
+const checked = {};      // order id -> which of its items the driver ticked at the address (several stops: before the photo)
 const preLeft = {};      // order id -> where the driver said he is leaving it (from "nobody home")
 const ups = {};          // order id -> { done, total, pct, failed } for uploads still running
 
@@ -247,6 +248,12 @@ function mine(o) {
   const done = o.status === "delivered", out = o.status === "out", failed = o.problem === "failed";
   const left = todo(), at = left.indexOf(o), next = at === 0, many = left.length > 1;
   const things = (o.items || []).filter(i => i && i.name).map(i => (Number(i.qty) > 1 ? i.qty + " × " : "") + i.name);
+  // Several stops in the car (owner, 2026-12-01): at the address the driver first ticks every item of THIS order,
+  // and only then can take the delivery photo. It is the moment a wrong arrangement gets handed over.
+  const multi = data.mine.filter(x => x.problem !== "failed").length > 1;
+  const list = things.length ? things : [o.arrangement || "The arrangement"];
+  const ticks = checked[o.id] || (checked[o.id] = new Set());
+  const itemsOk = !multi || list.every((_, i) => ticks.has(i));
   const files = el("div", { class: "row" }, B([icon("camera"), " Photo / video"], () => addFiles(o, document.getElementById("cam"))), B("From my phone", () => addFiles(o, document.getElementById("lib"))));
   return el("div", { class: "tk" + (done ? " done" : "") },
     // the person first, in bold, then the address (owner, 2026-12-01); what to take comes after
@@ -275,18 +282,23 @@ function mine(o) {
       el("span", {}, notLoaded().map(x => (x.recipient && x.recipient.name) || x.for || ordNo(x.order)).join(", ")),
       el("div", { class: "row" }, B("Start anyway", () => startStop(o, true), "p"), B("Back", () => { askLoad = null; render(); }))),
     out && !failed && !driverApp() && shareLine(),
-    (out || done) && askDone !== o.id && files, (out || done) && upLine(o),
-    out && askProblem !== o.id && askDone !== o.id && el("div", { class: "row" }, B("Delivered", () => { askDone = o.id; render(); }, "p"), B("Problem", () => { askProblem = o.id; render(); }, "d")),
+    (done || out && itemsOk) && askDone !== o.id && files, (out || done) && upLine(o),
+    out && askProblem !== o.id && askDone !== o.id && el("div", { class: "row" }, B(multi && !itemsOk ? "I'm at the address" : "Delivered", () => { askDone = o.id; render(); }, "p"), B("Problem", () => { askProblem = o.id; render(); }, "d")),
     // Delivered = the door photo first, then who has the flowers. Two taps at the door, and there is always proof.
-    out && askDone === o.id && el("div", { class: "ask" },
+    out && askDone === o.id && !itemsOk && el("div", { class: "ask" },
+      el("b", {}, "Right order? Tick each item as you take it out" + ((r && r.name) || o.for ? " for " + ((r && r.name) || o.for) : "") + "."),
+      list.map((x, i) => el("label", { class: "tick" }, el("input", { type: "checkbox", checked: ticks.has(i), onchange: e => { if (e.target.checked) ticks.add(i); else ticks.delete(i); render(); } }), " " + x)),
+      el("small", { class: "sub" }, "The photo comes next, once every item is ticked."),
+      el("div", { class: "row" }, B("Back", () => { askDone = null; delete preLeft[o.id]; render(); }))),
+    out && askDone === o.id && itemsOk && el("div", { class: "ask" },
       (o.media > 0 || ups[o.id] || kept[o.id]) ? el("b", {}, ups[o.id] ? "Sending the photo…" : (kept[o.id] && !(o.media > 0) ? "Photo kept on this phone (no signal). " : "Photo saved. ") + "Where did you leave the flowers?")
         : noPhoto[o.id] ? el("b", {}, "No photo. Where did you leave the flowers?")
         : [el("b", {}, "First, the photo at the door"), el("div", { class: "row" }, B([icon("camera"), " Take the photo"], () => addFiles(o, document.getElementById("cam")), "p"), B("From my phone", () => addFiles(o, document.getElementById("lib"))),
             B("No photo possible", () => { noPhoto[o.id] = true; render(); }))],
       (o.media > 0 || kept[o.id] || noPhoto[o.id]) && !ups[o.id] && el("div", { class: "row" },
         [["Handed to them", "Recipient"], ["At the door", "At the door"], ["Front desk", "Front desk"], ["Flower room", "Flower room"], ["Neighbor", "Neighbor"], ["Lobby / office", "Lobby"]]
-          .map(([label_, x]) => B(label_, () => act(o, "delivered", { note: "Left with: " + x + ([preLeft[o.id] && "nobody home", noPhoto[o.id] && !(o.media > 0) && !kept[o.id] && "no photo possible"].filter(Boolean).length
-            ? " (" + [preLeft[o.id] && "nobody home", noPhoto[o.id] && !(o.media > 0) && !kept[o.id] && "no photo possible"].filter(Boolean).join(", ") + ")" : "") }), !preLeft[o.id] || preLeft[o.id] === x ? "p" : ""))),
+          .map(([label_, x]) => B(label_, () => act(o, "delivered", { note: "Left with: " + x + ([preLeft[o.id] && "nobody home", noPhoto[o.id] && !(o.media > 0) && !kept[o.id] && "no photo possible", multi && "items checked"].filter(Boolean).length
+            ? " (" + [preLeft[o.id] && "nobody home", noPhoto[o.id] && !(o.media > 0) && !kept[o.id] && "no photo possible", multi && "items checked"].filter(Boolean).join(", ") + ")" : "") }), !preLeft[o.id] || preLeft[o.id] === x ? "p" : ""))),
       el("div", { class: "row" }, B("Back", () => { askDone = null; delete preLeft[o.id]; render(); }))),
     out && askProblem === o.id && nobody !== o.id && el("div", { class: "row" },
       B("Nobody home", () => { nobody = o.id; render(); }, "d"), ["Wrong address", "Refused", "Other"].map(x => B(x, () => act(o, "problem", { reason: x }), "d")), B("Back", () => { askProblem = null; render(); })),
