@@ -66,7 +66,7 @@ async function act(o, action, arg = {}) {
   if (busy) return; busy = true; render();
   const body = { nonce: nonce(), ...arg };
   try {
-    await rpc("driver_action", { p_order: o.id, p_action: action, p_arg: body }); askProblem = askDone = askLoad = nobody = null; await load();
+    await rpc("driver_action", { p_order: o.id, p_action: action, p_arg: body }); askProblem = askDone = askLoad = nobody = null; openId = null; await load();
     const next = action === "delivered" ? todo()[0] : null;      // after a stop: straight on to the next one
     if (next && next.status !== "out") { toast(`Delivered. Next: ${(next.recipient && next.recipient.name) || next.for || ordNo(next.order)}`, false, ["Start it", () => startStop(next)]); window.scrollTo(0, 0); }
     else toast(action === "delivered" && !todo().length ? "Delivered. That was the last stop." : "Saved: " + ordNo(o.order));
@@ -75,7 +75,7 @@ async function act(o, action, arg = {}) {
     if (noSignal(e) && QUEUED.includes(action)) {
       if (action !== "start") body.note = [body.note, `(tapped at ${fmtTime(new Date().toISOString())} with no signal, sent later)`].filter(Boolean).join(" ");
       const j = { o: o.id, action, arg: body, at: Date.now() };
-      setQueue([...queue(), j]); offline = true; applyLocal(j); saveCache(); askProblem = askDone = askLoad = nobody = null;
+      setQueue([...queue(), j]); offline = true; applyLocal(j); saveCache(); askProblem = askDone = askLoad = nobody = null; openId = null;
       toast("No signal. Saved on this phone: it sends by itself when the signal is back.");
     } else toast("Not saved: " + e.message, true);
   }
@@ -90,7 +90,7 @@ const notLoaded = () => { const s = loadedSet(); return todo().filter(x => x.sta
 // Start tells the customer "on its way". Two things are asked first: flowers the shop has not marked ready yet
 // (2026-12-01: a test tap on an order that was not even made nearly sent that message), and stops not ticked as loaded.
 function startStop(o, anyway) {
-  if (!anyway && (o.status !== "ready" || (todo().length > 1 && notLoaded().length))) { askLoad = o.id; render(); return; }
+  if (!anyway && (o.status !== "ready" || (todo().length > 1 && notLoaded().length))) { openId = o.id; askLoad = o.id; render(); return; }
   act(o, "start");
 }
 // ---- Two small chats per stop (2026-11-30), both through the shop, never from the driver's own number:
@@ -178,7 +178,7 @@ function upLine(o) {
 let geoWatch = null, geo = "idle", lastSent = 0, wake = null, shareOff = store.get("loop_driver_share") === "off";
 const outNow = () => data ? data.mine.filter(o => o.status === "out" && o.problem !== "failed") : [];
 function onPos(p) {
-  const was = geo; geo = "on";
+  const was = geo; geo = "on"; me = { lat: p.coords.latitude, lng: p.coords.longitude, at: Date.now() };
   if (was !== "on") render();
   if (p.coords.accuracy > 500 || Date.now() - lastSent < 20000) return;
   lastSent = Date.now();
@@ -242,7 +242,48 @@ function routeLink() {      // every stop left, in order, as one trip in Google 
   const xs = todo().map(where).filter(Boolean).slice(0, 10);
   if (xs.length < 2) return null;
   const url = "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=" + encodeURIComponent(xs[xs.length - 1]) + "&waypoints=" + xs.slice(0, -1).map(encodeURIComponent).join("%7C");
-  return el("div", { class: "row" }, el("a", { class: "btn", href: url, target: "_blank", rel: "noopener noreferrer" }, icon("pin"), ` Whole route in Google Maps (${xs.length} stops)`));
+  return el("a", { class: "rlink", href: url, target: "_blank", rel: "noopener noreferrer" }, icon("pin", 16), ` Whole route in Google Maps (${xs.length} stops)`);
+}
+// ---- The route as a short list (owner, 2026-12-01: "i dont want one pill to cover almost half the screen"). Each
+// stop is ONE slim row, in route order; finished stops fade. The stop this phone has reached is highlighted. A tap on
+// a row opens that stop, and only there do its buttons show (stopRow = the row, mine = the opened stop).
+// `me` = where this phone was last seen: the page's own reading in a browser, else what the app sent to the shop.
+let openId = null, me = null;
+const HERE_MILES = 0.12;      // about two hundred yards
+const milesTo = (a, b) => { const t = x => x * Math.PI / 180, h = Math.sin(t(b.lat - a.lat) / 2) ** 2 + Math.cos(t(a.lat)) * Math.cos(t(b.lat)) * Math.sin(t(b.lng - a.lng) / 2) ** 2; return 2 * 3958.8 * Math.asin(Math.sqrt(h)); };
+const near = o => { const r = o.recipient; return !!(me && Date.now() - me.at < 180000 && r && r.lat != null && r.lng != null && o.status !== "delivered" && o.problem !== "failed"
+  && milesTo(me, { lat: Number(r.lat), lng: Number(r.lng) }) <= HERE_MILES); };
+const nearSig = () => todo().filter(near).map(o => o.id).join(",");
+async function whereAmI() {
+  if (!data || offline || !todo().length) return;
+  try { const p = await rpc("driver_where"); if (p && p.lat != null) me = { lat: Number(p.lat), lng: Number(p.lng), at: new Date(p.at).getTime() }; } catch (e) { /* the list works without it */ }
+}
+setInterval(async () => {
+  if (!data || openId || busy || document.visibilityState !== "visible" || !todo().length) return;
+  const was = nearSig(); await whereAmI();
+  if (nearSig() !== was && !openId && !busy) render();
+}, 15000);
+function openStop(o) {
+  openId = o.id; askProblem = askLoad = nobody = noteFor = null; chat.id = null; chat.data = null;
+  askDone = o.status === "out" && o.problem !== "failed" ? o.id : null;      // on its way: straight to "right order?" and the photo
+  render(); window.scrollTo(0, 0);
+}
+function closeStop() { openId = null; askProblem = askDone = askLoad = nobody = noteFor = null; chat.id = null; chat.data = null; render(); }
+function stopRow(o, i) {
+  const r = o.recipient, done = o.status === "delivered", failed = o.problem === "failed", out = o.status === "out";
+  const left = todo(), next = left[0] === o, here = near(o), many = left.length > 1;
+  const name = (r && r.name) || o.for || o.arrangement || "Order";
+  const line = done ? "Delivered" : failed ? "Not delivered" : [r ? [r.address, r.city].filter(Boolean).join(", ") : [o.city, o.zip].filter(Boolean).join(" "), o.due_window].filter(Boolean).join(" · ");
+  const tag = done || failed ? "" : here ? "You're here · tap to open" : out ? "On your way" + (o.eta ? " · about " + fmtTime(o.eta) : "")
+    : (next ? "Next stop" : "") + (o.status !== "ready" ? (next ? " · " : "") + stage(o).toLowerCase() : "");
+  return el("div", { class: "stop" + (done ? " done" : failed ? " bad" : here ? " here" : next || out ? " next" : "") },
+    el("button", { class: "sm", type: "button", "aria-label": `Stop ${i + 1}, ${name}. ${tag || line}. Open`, onclick: () => openStop(o) },
+      el("span", { class: "num" }, done ? icon("check", 15) : failed ? "!" : String(i + 1)),
+      el("span", { class: "sw" }, el("b", {}, name), el("small", {}, line), tag && el("i", {}, tag),
+        o.chat && o.chat.shop > 0 && el("i", { class: "m" }, "New message from the shop"), o.waiting && el("i", { class: "m" }, "Saved on this phone, waiting for signal"))),
+    !done && !failed && !out && many
+      ? el("label", { class: "ld" }, el("input", { type: "checkbox", checked: loadedSet().has(o.id), "aria-label": "Loaded in the car: " + name, onchange: e => setLoaded(o.id, e.target.checked) }), el("small", {}, "Loaded"))
+      : el("span", { class: "chev", "aria-hidden": "true" }, "›"));
 }
 function mine(o) {
   const r = o.recipient, B = (label, fn, cls) => el("button", { class: "btn " + (cls || ""), type: "button", disabled: busy, onclick: fn }, label);
@@ -257,12 +298,12 @@ function mine(o) {
   const ticks = checked[o.id] || (checked[o.id] = new Set());
   const itemsOk = !multi || list.every((_, i) => ticks.has(i));
   const files = el("div", { class: "row" }, B([icon("camera"), " Photo / video"], () => addFiles(o, document.getElementById("cam"))), B("From my phone", () => addFiles(o, document.getElementById("lib"))));
-  return el("div", { class: "tk" + (done ? " done" : "") },
+  return el("div", { class: "tk det" + (done ? " done" : "") },
     // the person first, in bold, then the address (owner, 2026-12-01); what to take comes after
     el("div", { class: "top" }, el("b", { class: "who" }, (r && r.name) || o.for || o.arrangement || "Order"),
-      el("span", { class: "pill" + (failed ? " w" : out ? " now" : "") }, done ? "Delivered" : failed ? "Not delivered" : out ? "On your way" : stage(o))),
+      el("span", { class: "pill" + (failed ? " w" : near(o) ? " here" : out ? " now" : "") }, done ? "Delivered" : failed ? "Not delivered" : near(o) ? "You're here" : out ? "On your way" : stage(o))),
     !done && r && full && el("p", { class: "addr" }, full),
-    el("p", { class: "sub" }, [many && at >= 0 && (next ? "Next stop" : `Stop ${at + 1} of ${left.length}`), ordNo(o.order), o.due_window, o.tone === "quiet" && "Sympathy", o.waiting && "saved on this phone, waiting for signal"].filter(Boolean).join(" · ")),
+    el("p", { class: "sub" }, [ordNo(o.order), o.due_window, o.tone === "quiet" && "Sympathy", o.waiting && "saved on this phone, waiting for signal"].filter(Boolean).join(" · ")),
     (things.length || o.arrangement) && ((r && r.name) || o.for) && el("p", { class: "sub" }, (done ? "" : "Take: ") + (things.length ? things.join(", ") : o.arrangement)),
     !done && !out && many && el("label", { class: "tick" }, el("input", { type: "checkbox", checked: loadedSet().has(o.id), onchange: e => setLoaded(o.id, e.target.checked) }), " Loaded in the car"),
     !done && o.eta && left.some(x => x.status === "out") && el("p", { class: "sub" }, (out ? "Arriving about " : "You should reach it about ") + fmtTime(o.eta)),
@@ -272,11 +313,12 @@ function mine(o) {
       B("Save", () => saveAddrNote(o, document.getElementById("an-" + o.id).value), "p"), B("Back", () => { noteFor = null; render(); })),
     !done && !r && el("p", { class: "sub" }, "For " + (o.for || "the recipient") + ". The address is on the ticket."),
     !done && o.instructions && el("p", { class: "say" }, o.instructions),
-    !done && r && el("div", { class: "row" },
-      el("a", { class: "btn", href: "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(full), target: "_blank", rel: "noopener noreferrer" }, icon("pin"), " Navigate"),
-      r.phone && el("a", { class: "btn", href: "tel:" + r.phone }, icon("phone"), " Call"),
-      r.phone && B("Text them", () => openChat(o, "rcpt"))),
-    !done && el("div", { class: "row" }, B(o.chat && o.chat.shop > 0 ? `Message the shop (${o.chat.shop} new from the shop)` : "Message the shop about this delivery", () => openChat(o, "shop"), o.chat && o.chat.shop > 0 ? "p" : "")),
+    !done && el("div", { class: "acts4" },
+      r && el("a", { class: "ab", href: "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(full), target: "_blank", rel: "noopener noreferrer", "aria-label": "Navigate to this address" }, icon("pin", 19), "Go"),
+      r && r.phone && el("a", { class: "ab", href: "tel:" + r.phone, "aria-label": "Call the recipient" }, icon("phone", 19), "Call"),
+      r && r.phone && el("button", { class: "ab", type: "button", disabled: busy, "aria-label": "Text the recipient", onclick: () => openChat(o, "rcpt") }, icon("chat", 19), "Text"),
+      el("button", { class: "ab" + (o.chat && o.chat.shop > 0 ? " new" : ""), type: "button", disabled: busy, "aria-label": "Message the shop about this delivery", onclick: () => openChat(o, "shop") }, icon("messages", 19),
+        o.chat && o.chat.shop > 0 ? `Shop (${o.chat.shop} new)` : "Shop")),
     chat.id === o.id && chatPanel(o),
     // the customer is told "on its way" at this tap, so on a route only the next stop offers it as the main button
     !done && !out && askLoad !== o.id && el("div", { class: "row" }, B(many && !next && !failed ? "Start this one now instead" : "Start delivery", () => startStop(o), many && !next ? "" : "p")),
@@ -293,7 +335,7 @@ function mine(o) {
       el("b", {}, "Right order? Tick each item as you take it out" + ((r && r.name) || o.for ? " for " + ((r && r.name) || o.for) : "") + "."),
       list.map((x, i) => el("label", { class: "tick" }, el("input", { type: "checkbox", checked: ticks.has(i), onchange: e => { if (e.target.checked) ticks.add(i); else ticks.delete(i); render(); } }), " " + x)),
       el("small", { class: "sub" }, "The photo comes next, once every item is ticked."),
-      el("div", { class: "row" }, B("Back", () => { askDone = null; delete preLeft[o.id]; render(); }))),
+      el("button", { class: "lnk d", type: "button", onclick: () => { askDone = null; delete preLeft[o.id]; askProblem = o.id; render(); } }, "Problem with this stop")),
     out && askDone === o.id && itemsOk && el("div", { class: "ask" },
       (o.media > 0 || ups[o.id] || kept[o.id]) ? el("b", {}, ups[o.id] ? "Sending the photo…" : (kept[o.id] && !(o.media > 0) ? "Photo kept on this phone (no signal). " : "Photo saved. ") + "Where did you leave the flowers?")
         : noPhoto[o.id] ? el("b", {}, "No photo. Where did you leave the flowers?")
@@ -303,7 +345,7 @@ function mine(o) {
         [["Handed to them", "Recipient"], ["At the door", "At the door"], ["Front desk", "Front desk"], ["Flower room", "Flower room"], ["Neighbor", "Neighbor"], ["Lobby / office", "Lobby"]]
           .map(([label_, x]) => B(label_, () => act(o, "delivered", { note: "Left with: " + x + ([preLeft[o.id] && "nobody home", noPhoto[o.id] && !(o.media > 0) && !kept[o.id] && "no photo possible", multi && "items checked"].filter(Boolean).length
             ? " (" + [preLeft[o.id] && "nobody home", noPhoto[o.id] && !(o.media > 0) && !kept[o.id] && "no photo possible", multi && "items checked"].filter(Boolean).join(", ") + ")" : "") }), !preLeft[o.id] || preLeft[o.id] === x ? "p" : ""))),
-      el("div", { class: "row" }, B("Back", () => { askDone = null; delete preLeft[o.id]; render(); }))),
+      el("button", { class: "lnk d", type: "button", onclick: () => { askDone = null; delete preLeft[o.id]; askProblem = o.id; render(); } }, "Problem with this stop")),
     out && askProblem === o.id && nobody !== o.id && el("div", { class: "row" },
       B("Nobody home", () => { nobody = o.id; render(); }, "d"), ["Wrong address", "Refused", "Other"].map(x => B(x, () => act(o, "problem", { reason: x }), "d")), B("Back", () => { askProblem = null; render(); })),
     // Nobody home: try the phone first; if it can be left safely it is still a delivery (photo first, as always);
@@ -315,11 +357,11 @@ function mine(o) {
       el("div", { class: "row" }, B("Bringing it back to the shop", () => act(o, "problem", { reason: "Nobody home", note: "Bringing it back to the shop" }), "d"), B("Back", () => { nobody = null; render(); }))));
 }
 function open(o) {
-  return el("div", { class: "tk" },
-    el("div", { class: "top" }, el("b", { class: "who" }, o.for || o.arrangement || "Order"), el("span", { class: "pill" }, stage(o))),
-    el("p", { class: "addr" }, [o.city, o.zip].filter(Boolean).join(" ")),
-    el("p", { class: "sub" }, [ordNo(o.order), o.for && o.arrangement, o.due_window].filter(Boolean).join(" · ")),
-    el("div", { class: "row" }, el("button", { class: "btn", type: "button", disabled: busy, onclick: () => act(o, "claim") }, "Take this delivery")));
+  const name = o.for || o.arrangement || "Order";
+  return el("div", { class: "stop" },
+    el("span", { class: "sm" }, el("span", { class: "num" }, "+"),
+      el("span", { class: "sw" }, el("b", {}, name), el("small", {}, [[o.city, o.zip].filter(Boolean).join(" "), o.due_window, stage(o)].filter(Boolean).join(" · ")))),
+    el("button", { class: "btn s", type: "button", disabled: busy, "aria-label": "Take this delivery: " + name, onclick: () => act(o, "claim") }, "Take"));
 }
 
 function note(title, text, again, code) {
@@ -360,16 +402,23 @@ function render() {
   if (!data) return;
   const typing = chat.inp && document.activeElement === chat.inp;      // a redraw must not take the keyboard away
   setTimeout(() => { if (typing && chat.id && chat.inp.isConnected) chat.inp.focus(); }, 0);
-  app.replaceChildren(
-    el("div", { class: "hd" }, el("h1", {}, "Hi " + data.me.name.split(" ")[0]),
-      el("button", { id: "refresh", class: "rbtn" + (APPV.fresh ? " new" : ""), type: "button", title: APPV.fresh ? "A newer version is ready. Tap to refresh." : "Get the latest version of this app", onclick: refreshApp }, icon("refresh", 18), " Refresh")),
-    offline || queue().length || Object.keys(kept).length ? el("div", { class: "share off" }, el("span", {}, (offline ? "No signal. Keep working: taps and photos are saved on this phone and sent when the signal is back."
-      : "Sending what was saved on this phone…") + ((queue().length || Object.keys(kept).length) ? ` Waiting: ${queue().length + Object.values(kept).reduce((a, b) => a + b, 0)}.` : ""))) : null,
-    driverApp() && todo().length ? shareLine() : null,      // in the app: shared for the whole route, said once at the top
-    el("h2", {}, todo().length > 1 ? `Your route: ${todo().length} stops` : "Your deliveries"),
-    todo().length > 1 && notLoaded().length < todo().filter(x => x.status !== "out").length ? el("p", { class: "sub" }, `Loaded ${todo().filter(x => x.status !== "out").length - notLoaded().length} of ${todo().filter(x => x.status !== "out").length}`) : null,
+  const cur = openId ? data.mine.find(o => o.id === openId) : null;
+  if (openId && !cur) openId = null;
+  const left = todo(), refreshBtn = el("button", { id: "refresh", class: "rbtn" + (APPV.fresh ? " new" : ""), type: "button", title: APPV.fresh ? "A newer version is ready. Tap to refresh." : "Get the latest version of this app", onclick: refreshApp }, icon("refresh", 16), " Refresh");
+  const waitLine = offline || queue().length || Object.keys(kept).length ? el("div", { class: "share off" }, el("span", {}, (offline ? "No signal. Keep working: taps and photos are saved on this phone and sent when the signal is back."
+      : "Sending what was saved on this phone…") + ((queue().length || Object.keys(kept).length) ? ` Waiting: ${queue().length + Object.values(kept).reduce((a, b) => a + b, 0)}.` : ""))) : null;
+  if (cur) app.replaceChildren(
+    el("div", { class: "hd" }, el("button", { class: "bk", type: "button", onclick: closeStop }, "‹ All stops"),
+      el("span", { class: "sub" }, data.mine.length > 1 ? `Stop ${data.mine.indexOf(cur) + 1} of ${data.mine.length}` : ""), refreshBtn),
+    waitLine, mine(cur));
+  else app.replaceChildren(
+    el("div", { class: "hd" }, el("h1", {}, "Hi " + data.me.name.split(" ")[0]), refreshBtn),
+    waitLine,
+    driverApp() && left.length ? shareLine() : null,      // in the app: shared for the whole route, said once at the top
+    el("div", { class: "hd2" }, el("h2", {}, left.length > 1 ? `Your route: ${left.length} stops left` : left.length ? "Your delivery" : "Your deliveries"),
+      left.length > 1 && notLoaded().length < left.filter(x => x.status !== "out").length ? el("span", { class: "sub" }, `Loaded ${left.filter(x => x.status !== "out").length - notLoaded().length} of ${left.filter(x => x.status !== "out").length}`) : null),
     routeLink(),
-    ...(data.mine.length ? data.mine.map(mine) : [el("div", { class: "empty" }, "Nothing assigned to you right now.")]),
+    ...(data.mine.length ? data.mine.map(stopRow) : [el("div", { class: "empty" }, "Nothing assigned to you right now.")]),
     el("h2", {}, "Waiting for a driver today"),
     ...(data.open.length ? data.open.map(open) : [el("div", { class: "empty" }, "No deliveries waiting.")]),
     data.day && (data.day.stops || data.day.miles > 0) ? el("p", { class: "sub day" }, `Today: ${data.day.stops} delivered` + (data.day.miles > 0 ? ` · about ${data.day.miles} miles` : "")) : null);
@@ -377,7 +426,7 @@ function render() {
   tellGeo();
 }
 async function load() {
-  try { data = await rpc("driver_view"); offline = false; queue().forEach(applyLocal); saveCache(); }
+  try { data = await rpc("driver_view"); offline = false; queue().forEach(applyLocal); saveCache(); if (!me || Date.now() - me.at > 15000) whereAmI().then(() => { if (nearSig() && !openId && !busy) render(); }); }
   catch (e) {
     if (e.code === "LP403") { data = null; start(); }
     else if (e.code === "42501") { data = null; note("This link cannot open the driver page", "Ask the shop for a driver link."); }
