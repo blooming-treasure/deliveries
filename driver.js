@@ -67,8 +67,8 @@ async function act(o, action, arg = {}) {
   try {
     await rpc("driver_action", { p_order: o.id, p_action: action, p_arg: body }); askProblem = askDone = askLoad = nobody = null; await load();
     const next = action === "delivered" ? todo()[0] : null;      // after a stop: straight on to the next one
-    if (next && next.status !== "out") { toast(`Delivered. Next: ${(next.recipient && next.recipient.name) || next.for || next.order}`, false, ["Start it", () => startStop(next)]); window.scrollTo(0, 0); }
-    else toast(action === "delivered" && !todo().length ? "Delivered. That was the last stop." : "Saved: " + o.order);
+    if (next && next.status !== "out") { toast(`Delivered. Next: ${(next.recipient && next.recipient.name) || next.for || ordNo(next.order)}`, false, ["Start it", () => startStop(next)]); window.scrollTo(0, 0); }
+    else toast(action === "delivered" && !todo().length ? "Delivered. That was the last stop." : "Saved: " + ordNo(o.order));
   }
   catch (e) {
     if (noSignal(e) && QUEUED.includes(action)) {
@@ -239,7 +239,7 @@ function mine(o) {
   return el("div", { class: "tk" + (done ? " done" : "") },
     el("div", { class: "top" }, el("b", {}, o.arrangement || "Order"),
       el("span", { class: "pill" + (failed ? " w" : out ? " now" : "") }, done ? "Delivered" : failed ? "Not delivered" : out ? "On your way" : stage(o))),
-    el("p", { class: "sub" }, [many && at >= 0 && (next ? "Next stop" : `Stop ${at + 1} of ${left.length}`), o.order, o.due_window, o.tone === "quiet" && "Sympathy", o.waiting && "saved on this phone, waiting for signal"].filter(Boolean).join(" · ")),
+    el("p", { class: "sub" }, [many && at >= 0 && (next ? "Next stop" : `Stop ${at + 1} of ${left.length}`), ordNo(o.order), o.due_window, o.tone === "quiet" && "Sympathy", o.waiting && "saved on this phone, waiting for signal"].filter(Boolean).join(" · ")),
     !done && things.length > 1 && el("p", { class: "sub" }, "Take: " + things.join(", ")),
     !done && !out && many && el("label", { class: "tick" }, el("input", { type: "checkbox", checked: loadedSet().has(o.id), onchange: e => setLoaded(o.id, e.target.checked) }), " Loaded in the car"),
     !done && o.eta && left.some(x => x.status === "out") && el("p", { class: "sub" }, (out ? "Arriving about " : "You should reach it about ") + fmtTime(o.eta)),
@@ -259,7 +259,7 @@ function mine(o) {
     // the customer is told "on its way" at this tap, so on a route only the next stop offers it as the main button
     !done && !out && askLoad !== o.id && el("div", { class: "row" }, B(many && !next && !failed ? "Start this one now instead" : "Start delivery", () => startStop(o), many && !next ? "" : "p")),
     !done && !out && askLoad === o.id && el("div", { class: "ask" }, el("b", {}, `${notLoaded().length} stop${notLoaded().length === 1 ? " is" : "s are"} not ticked as loaded:`),
-      el("span", {}, notLoaded().map(x => (x.recipient && x.recipient.name) || x.for || x.order).join(", ")),
+      el("span", {}, notLoaded().map(x => (x.recipient && x.recipient.name) || x.for || ordNo(x.order)).join(", ")),
       el("div", { class: "row" }, B("Start anyway", () => startStop(o, true), "p"), B("Back", () => { askLoad = null; render(); }))),
     out && !failed && !driverApp() && shareLine(),
     (out || done) && askDone !== o.id && files, (out || done) && upLine(o),
@@ -288,7 +288,7 @@ function mine(o) {
 function open(o) {
   return el("div", { class: "tk" },
     el("div", { class: "top" }, el("b", {}, o.arrangement || "Order"), el("span", { class: "pill" }, stage(o))),
-    el("p", { class: "sub" }, [o.order, o.for && "For " + o.for, [o.city, o.zip].filter(Boolean).join(" "), o.due_window].filter(Boolean).join(" · ")),
+    el("p", { class: "sub" }, [ordNo(o.order), o.for && "For " + o.for, [o.city, o.zip].filter(Boolean).join(" "), o.due_window].filter(Boolean).join(" · ")),
     el("div", { class: "row" }, el("button", { class: "btn", type: "button", disabled: busy, onclick: () => act(o, "claim") }, "Take this delivery")));
 }
 

@@ -45,6 +45,7 @@ const ICONS = {
   back: "M15 5l-7 7 7 7",
   check: "M5 12.5l4.5 4.5L19 7.5",
   refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7",
+  register: "M5 10h14v10H5zM8 10V5h8v5M9 14h.01M12 14h.01M15 14h.01M9 17h6",
 };
 function icon(name, size = 18) {
   const NS = "http://www.w3.org/2000/svg", s = document.createElementNS(NS, "svg"), p = document.createElementNS(NS, "path");
@@ -134,6 +135,8 @@ function toast(msg, bad, action) {      // action = [label, fn]: a button inside
   t.className = bad ? "bad" : ""; t.setAttribute("role", bad ? "alert" : "status"); t.hidden = false;
   clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, bad ? 6000 : action ? 9000 : 3200);
 }
+// Hana's own invoice number (14098 + six digits) is never shown: the app shows its short form, "#4851".
+const ordNo = v => { const s = v == null ? "" : String(v); return /^14098\d{6}$/.test(s) ? "#" + (s.slice(5).replace(/^0+/, "") || "0") : s; };
 const money = v => v == null || v === "" ? "" : "$" + Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtTime = iso => iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(" ", "").toLowerCase() : "";
 const fmtDate = iso => iso ? new Date(String(iso).length === 10 ? iso + "T12:00:00" : iso).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) : "";
