@@ -268,6 +268,16 @@ function openStop(o) {
   askDone = o.status === "out" && o.problem !== "failed" ? o.id : null;      // on its way: straight to "right order?" and the photo
   render(); window.scrollTo(0, 0);
 }
+// One step back, for the swipe from the left edge in the app: a photo -> the stop; a box inside a stop (problem,
+// nobody home, address note, "not loaded", a chat) -> the stop itself; an opened stop -> all stops.
+function goBack() {
+  const m = document.querySelector(".lightbox");
+  if (m) return m.remove();
+  if (busy || !openId) return;
+  if (nobody != null) { nobody = null; return render(); }
+  if (chat.id || askProblem != null || noteFor != null || askLoad != null) { chat.id = null; chat.data = null; askProblem = askLoad = noteFor = null; return render(); }
+  closeStop();
+}
 function closeStop() { openId = null; askProblem = askDone = askLoad = nobody = noteFor = null; chat.id = null; chat.data = null; render(); }
 function stopRow(o, i) {
   const r = o.recipient, done = o.status === "delivered", failed = o.problem === "failed", out = o.status === "out";
@@ -465,4 +475,5 @@ async function start() {
 // held back). Not inside the iPhone app's web view, which has no such keeper.
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 setInterval(refresh, 30000);
+swipeBack(goBack);
 start();

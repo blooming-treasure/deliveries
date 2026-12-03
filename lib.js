@@ -254,3 +254,56 @@ async function viewMedia(m, del, show) {
         el("a", { class: "btn", href: url, download: name }, icon("download", 16), " Save"), el("button", { class: "btn", type: "button", onclick: () => box.remove() }, "Close")));
   } catch (e) { box.remove(); toast(e.message, true); }
 }
+
+// Swipe in from the left edge = go back, as on an iPhone (owner, 2026-12-03). The two iPhone apps show these pages in
+// a web view that has no back gesture of its own; in Safari and other browsers the browser's own gesture does this,
+// so it stays off there (it is also on for a page saved to the home screen, which has no browser around it).
+// `back` is the page's own "one step back": close what is open, else the screen before.
+function swipeBack(back) {
+  const app = /BTOrdersApp|BTDriverApp/.test(navigator.userAgent) || navigator.standalone === true || /[?&]swipe=1\b/.test(location.search);
+  if (!app || !("ontouchstart" in window)) return;
+  const EDGE = 26, GO = 70;       // start within 26 px of the edge; let go 70 px in (or a quick flick) to go back
+  let t = null, knob = null;
+  const drop = () => { if (knob) { knob.remove(); knob = null; } };
+  const draw = () => {
+    if (!knob) {
+      knob = el("div", { "aria-hidden": "true" }, icon("back", 22));
+      Object.assign(knob.style, { position: "fixed", left: "0", zIndex: "9999", width: "46px", height: "46px", borderRadius: "23px", display: "grid",
+        placeItems: "center", color: "#fff", pointerEvents: "none", boxShadow: "0 2px 10px rgba(0,0,0,.28)", transition: "background .12s" });
+      document.body.append(knob);
+    }
+    const in_ = Math.min(t.dx, GO + 24), armed = t.dx >= GO;
+    knob.style.top = Math.max(8, Math.min(innerHeight - 54, t.y - 23)) + "px";
+    knob.style.transform = `translateX(${in_ - 50}px) scale(${armed ? 1.08 : 0.92})`;
+    knob.style.opacity = String(Math.min(1, 0.35 + t.dx / GO));
+    knob.style.background = armed ? "#12B76A" : "#0B2A1E";
+  };
+  // The rest of the touch is listened for on the element under the finger, not on the window: a touch keeps reporting
+  // to the element it started on, and if a redraw replaces that element mid-swipe the window never hears the end.
+  let tg = null;
+  const move = e => {
+    if (!t) return;
+    const p = e.touches[0], dx = p.clientX - t.x, dy = p.clientY - t.y;
+    if (!t.on) {
+      if (Math.abs(dy) > 12 && Math.abs(dy) >= Math.abs(dx)) return stop();      // up or down: that is a scroll
+      if (dx < 10 || dx < Math.abs(dy) * 1.3) return;
+      t.on = true;
+    }
+    if (e.cancelable) e.preventDefault();       // the page must not scroll sideways under the finger
+    t.dx = Math.max(0, dx); t.y = p.clientY; draw();
+  };
+  const end = () => { const go = t && t.on && (t.dx >= GO || (t.dx >= 34 && Date.now() - t.at < 240)); stop();
+    if (go) try { back(); } catch (e) { /* nothing to go back to */ } };
+  function stop() {
+    if (tg) { tg.removeEventListener("touchmove", move); tg.removeEventListener("touchend", end); tg.removeEventListener("touchcancel", stop); tg = null; }
+    t = null; drop();
+  }
+  addEventListener("touchstart", e => {
+    stop();
+    const p = e.touches[0];
+    if (e.touches.length !== 1 || p.clientX > EDGE) return;
+    t = { x: p.clientX, y: p.clientY, at: Date.now(), on: false, dx: 0 };
+    tg = e.target;
+    tg.addEventListener("touchmove", move, { passive: false }); tg.addEventListener("touchend", end); tg.addEventListener("touchcancel", stop);
+  }, { passive: true });
+}
