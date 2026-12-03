@@ -225,6 +225,10 @@ async function mediaUrl(path) {                           // a file -> a private
 }
 // A thumbnail tile for one file. Click opens it full size (photo) or plays it (video).
 // `del` (optional): a function that deletes the file after asking; the dashboard passes it, so its tiles can delete.
+// An arrangement photo is kept from the customer for a short while after it is added (2 minutes: loop_config
+// photo_hold_min), so a wrong one can be deleted first. `heldFor(m)` = seconds left, 0 when the customer can see it.
+const heldFor = m => m && m.kind === "bloom" && m.state === "ready" && m.show_after ? Math.max(0, Math.ceil((new Date(m.show_after) - Date.now()) / 1000)) : 0;
+const mmss = s => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 function mediaTile(m, del, show) {
   if (typeof del !== "function") del = null;
   if (typeof show !== "function") show = null;
@@ -238,6 +242,10 @@ function mediaTile(m, del, show) {
   if (video) t.append(el("span", { class: "badge" }, m.state === "uploaded" ? "Processing…" : m.state === "archived" ? "On shop PC" : icon("play", 16)));
   if (hidden) t.append(el("span", { class: "badge" }, "Hidden from customer"));
   if (checking) t.append(el("span", { class: "badge" }, "Being checked"));
+  if (heldFor(m)) {       // counts down on the tile, then goes away by itself
+    const b = el("span", { class: "badge hold" }), tick = () => { const s = heldFor(m); if (!s || !b.isConnected) { clearInterval(iv); b.remove(); return; } b.textContent = "Customer sees it in " + mmss(s); };
+    t.append(b); const iv = setInterval(tick, 1000); b.textContent = "Customer sees it in " + mmss(heldFor(m));
+  }
   return t;
 }
 async function viewMedia(m, del, show) {
@@ -248,8 +256,9 @@ async function viewMedia(m, del, show) {
     box.replaceChildren(
       m.type === "video" ? el("video", { src: url, controls: true, autoplay: true, playsinline: true }) : el("img", { src: url, alt: "" }),
       el("div", { class: "bar" }, el("span", {}, [m.by, fmtStamp(m.at), m.note, m.type === "photo" && m.state === "checking" && "Waiting for the photo check: the customer cannot see it yet",
-          m.type === "photo" && m.state === "failed" && "Hidden from the customer" + (m.check ? ": " + m.check : "")].filter(Boolean).join(" · ")),
-        typeof show === "function" && m.type === "photo" && el("button", { class: "btn", type: "button", onclick: async () => { if (await show(m, m.state !== "ready")) box.remove(); } }, m.state === "ready" ? "Hide from customer" : "Show to customer"),
+          m.type === "photo" && m.state === "failed" && "Hidden from the customer" + (m.check ? ": " + m.check : ""),
+          heldFor(m) && "The customer cannot see this yet (about " + mmss(heldFor(m)) + " left): a wrong photo can still be deleted"].filter(Boolean).join(" · ")),
+        typeof show === "function" && m.type === "photo" && el("button", { class: "btn", type: "button", onclick: async () => { if (await show(m, !!heldFor(m) || m.state !== "ready")) box.remove(); } }, heldFor(m) ? "Show to customer now" : m.state === "ready" ? "Hide from customer" : "Show to customer"),
         typeof del === "function" && el("button", { class: "btn del", type: "button", onclick: async () => { if (await del(m)) box.remove(); } }, "Delete"),
         el("a", { class: "btn", href: url, download: name }, icon("download", 16), " Save"), el("button", { class: "btn", type: "button", onclick: () => box.remove() }, "Close")));
   } catch (e) { box.remove(); toast(e.message, true); }
