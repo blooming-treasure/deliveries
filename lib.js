@@ -205,11 +205,20 @@ function put(path, blob, type, onProgress, tries = 4) {   // one object, with pr
 }
 // Upload one photo or video for an order. Photos are shrunk here; videos go up as they are, in pieces, and the
 // shop PC compresses them. onProgress(0..1). Returns the order's file list.
-async function uploadMedia(orderId, file, kind, note, onProgress = () => {}) {
+// Speed (2026-12-12): a photo's upload ticket is asked for WHILE the photo is being shrunk (the ticket does not need
+// the final size: media_done counts the bytes that really arrived), and the shrunk picture is kept under its path,
+// so the tile shows it without downloading it again. onLocal(url) = the shrunk picture, the moment it exists.
+async function uploadMedia(orderId, file, kind, note, onProgress = () => {}, onLocal) {
   const video = (file.type || "").startsWith("video/");
   if (video && file.size > MAX_VIDEO) throw new Error("That video is too long. Keep it under about 5 minutes.");
-  const body = video ? file : await shrink(file), parts = video ? Math.max(1, Math.ceil(body.size / CHUNK)) : 1;
-  const t = await rpc("media_add", { p_order: orderId, p_arg: { kind, type: video ? "video" : "photo", bytes: body.size, parts, mime: file.type, note } });
+  const parts = video ? Math.max(1, Math.ceil(file.size / CHUNK)) : 1;
+  const ticket = rpc("media_add", { p_order: orderId, p_arg: { kind, type: video ? "video" : "photo", bytes: file.size, parts, mime: file.type, note } });
+  ticket.catch(() => {});                                 // a refusal is reported below, by the await
+  const body = video ? file : await shrink(file);
+  let local = "";
+  if (!video) { local = URL.createObjectURL(body); if (onLocal) try { onLocal(local); } catch (e) { /* the caller's drawing must not stop the upload */ } }
+  const t = await ticket;
+  if (local && !blobUrls.has(t.path)) blobUrls.set(t.path, local);
   for (let i = 0; i < parts; i++)
     await put(video ? `${t.path}.raw${i}` : t.path, video ? body.slice(i * CHUNK, (i + 1) * CHUNK) : body, video ? "application/octet-stream" : "image/jpeg",
       sent => onProgress((i * CHUNK + sent) / body.size));
