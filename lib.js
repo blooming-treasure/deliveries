@@ -121,14 +121,28 @@ function deviceLabel() {
   const br = /Edg\//.test(u) ? "Edge" : /CriOS|Chrome\//.test(u) ? "Chrome" : /Firefox|FxiOS/.test(u) ? "Firefox" : /Safari/.test(u) ? "Safari" : "browser";
   return `${br} on ${os}`;
 }
+// The questions asked when a page opens and every few seconds after. They change nothing, so a lost one is simply asked
+// again (owner, 2026-12-16: one request lost on a shaky connection or VPN, or a busy moment in the database, put up the
+// white "Can't reach" screen). A request that hangs is given up after some seconds. Anything that CHANGES something is
+// never repeated by itself.
+const READS = ["dash_hello", "dash_home", "dash_chats", "driver_view"], READ_WAIT = [4000, 6000, 9000], READ_REST = [400, 1200];
 async function rpc(fn, body = {}, signed = true) {
+  if (!READS.includes(fn)) return rpcOnce(fn, body, signed);
+  for (let i = 0; ; i++) {
+    try { return await rpcOnce(fn, body, signed, READ_WAIT[i]); }
+    catch (e) { if (i >= READ_REST.length || !(e.code === "offline" || e.status >= 500)) throw e; }
+    await new Promise(ok => setTimeout(ok, READ_REST[i]));
+  }
+}
+async function rpcOnce(fn, body, signed, wait) {
   let r;
+  const stop = wait ? new AbortController() : null, t = stop && setTimeout(() => stop.abort(), wait);
   try {
-    r = await fetch(`${LOOP_URL}/rest/v1/rpc/${fn}`, { method: "POST", headers: { apikey: LOOP_KEY, Authorization: "Bearer " + LOOP_KEY, "Content-Type": "application/json" },
+    r = await fetch(`${LOOP_URL}/rest/v1/rpc/${fn}`, { method: "POST", headers: { apikey: LOOP_KEY, Authorization: "Bearer " + LOOP_KEY, "Content-Type": "application/json" }, ...(stop ? { signal: stop.signal } : {}),
       body: JSON.stringify(signed ? { p_key: auth.key, p_device: auth.device, ...body } : body) });
   } catch (e) { throw Object.assign(new Error("No connection"), { code: "offline" }); }
-  if (!r.ok) { const e = await r.json().catch(() => ({})); throw Object.assign(new Error(e.message || "HTTP " + r.status), { code: e.code }); }
-  return r.json();
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw Object.assign(new Error(e.message || "HTTP " + r.status), { code: e.code, status: r.status }); }
+  try { return await r.json(); } catch (e) { throw Object.assign(new Error("No connection"), { code: "offline" }); } finally { clearTimeout(t); }      // the answer was cut off half way
 }
 // -> "approved" | "pending" | "blocked" | "gone" (link switched off) | "offline"
 async function hello() {
