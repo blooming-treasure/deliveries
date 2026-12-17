@@ -399,7 +399,7 @@ function stopRow(o, i) {
     el("button", { class: "sm", type: "button", "aria-label": `Stop ${i + 1}, ${name}. ${tag || line}. Open`, onclick: () => openStop(o) },
       el("span", { class: "num" }, done ? icon("check", 15) : failed ? "!" : String(i + 1)),
       el("span", { class: "sw" }, el("b", {}, name), el("small", {}, line), tag && el("i", {}, tag),
-        o.chat && o.chat.shop > 0 && el("i", { class: "m" }, "New message from the shop"), o.waiting && el("i", { class: "m" }, "Saved on this phone, waiting for signal"))),
+        o.again && !done && el("i", { class: "m" }, "Second delivery"), o.chat && o.chat.shop > 0 && el("i", { class: "m" }, "New message from the shop"), o.waiting && el("i", { class: "m" }, "Saved on this phone, waiting for signal"))),
     !done && !failed && !out
       ? el("label", { class: "ld" }, el("input", { type: "checkbox", checked: loadedSet().has(o.id), "aria-label": "Loaded in the car: " + name, onchange: e => setLoaded(o.id, e.target.checked) }), el("small", {}, "Loaded"))
       : el("span", { class: "chev", "aria-hidden": "true" }, "›"));
@@ -434,6 +434,7 @@ function mine(o) {
     !done && noteFor === o.id && el("div", { class: "row" }, el("input", { class: "in", id: "an-" + o.id, type: "text", maxlength: 300, value: o.addr_note || "", placeholder: "Gate code, which door, where to park", "aria-label": "Note for this address" }),
       B("Save", () => saveAddrNote(o, document.getElementById("an-" + o.id).value), "p"), B("Back", () => { noteFor = null; render(); })),
     !done && !r && el("p", { class: "sub" }, "For " + (o.for || "the recipient") + ". The address is on the ticket."),
+    !done && o.again && el("p", { class: "say" }, el("b", {}, "Second delivery of this order. "), [o.again.why, o.again.note].filter(Boolean).join(": ")),
     !done && o.instructions && el("p", { class: "say" }, o.instructions),
     !done && el("div", { class: "acts4" },
       r && r.phone && el("a", { class: "ab", href: "tel:" + r.phone, "aria-label": "Call the recipient" }, icon("phone", 19), "Call"),
@@ -503,7 +504,7 @@ function open(o) {
   const name = o.for || o.arrangement || "Order";
   return el("div", { class: "stop" },
     el("span", { class: "sm" }, el("span", { class: "num" }, "+"),
-      el("span", { class: "sw" }, el("b", {}, name), el("small", {}, [[o.city, o.zip].filter(Boolean).join(" "), o.due_window, stage(o)].filter(Boolean).join(" · ")))),
+      el("span", { class: "sw" }, el("b", {}, name), el("small", {}, [o.again && "Second delivery", [o.city, o.zip].filter(Boolean).join(" "), o.due_window, stage(o)].filter(Boolean).join(" · ")))),
     el("button", { class: "btn s", type: "button", disabled: busy, "aria-label": "Take this delivery: " + name, onclick: () => act(o, "claim") }, "Take"));
 }
 
